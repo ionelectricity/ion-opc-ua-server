@@ -384,9 +384,15 @@ class RelayServer:
                                       ua.VariantType.Double, measured, measured_at)
                 await self._write(prefix + "RelayOn", channel.relay_on, ua.VariantType.Boolean, when=now)
                 await self._write(prefix + "Group", str(channel.group), ua.VariantType.String, when=now)
-            await self._show_groups(reading.groups, now)
+            added = await self._show_groups(reading.groups, now)
             # Last, so that a client that sees Connected become true finds every other value updated too.
             await self._write("Connected", True, ua.VariantType.Boolean, when=now)
+            # Nothing above waits, so a client sees the reading whole: a new group comes with its values. Its
+            # history starts only now, since the history file is written on a thread of its own, and the server
+            # answers clients while it waits for it.
+            if self._started:
+                for nodes in added:
+                    await self.server.historize_node_data_change(nodes.historized, period=timedelta(days=1))
             await self.history.flush_due()
 
     def _source_time(self, measured: datetime, now: datetime) -> datetime:
@@ -679,13 +685,17 @@ class RelayServer:
 
     # Groups
 
-    async def _show_groups(self, groups: Mapping[Group, RelayGroup], now: datetime) -> None:
+    async def _show_groups(self, groups: Mapping[Group, RelayGroup], now: datetime) -> list[_GroupNodes]:
+        """Show the reading's groups, adding and removing group objects. Returns the groups it added: the caller
+        starts their history, once the whole reading is shown."""
         for gone in [g for g in Group if g in self._groups and g not in groups]:
             await self._remove_group(gone)
+        added: list[_GroupNodes] = []
         for group in groups.values():
             nodes = self._groups.get(group.group)
             if nodes is None:
                 nodes = await self._add_group(group)
+                added.append(nodes)
             elif nodes.channels != group.channels:
                 nodes.channels = group.channels
                 title = group_title(group.group, group.channels)
@@ -703,6 +713,7 @@ class RelayServer:
             await self._write(prefix + "PendingMode", pending, ua.VariantType.String, when=now)
             await self._write(prefix + "Locked", group.locked, ua.VariantType.Boolean, when=now)
             await self._write(prefix + "Switchable", group.switchable, ua.VariantType.Boolean, when=now)
+        return added
 
     async def _add_group(self, group: RelayGroup) -> _GroupNodes:
         group_id, relay = group.group, self._relay_node
@@ -755,8 +766,6 @@ class RelayServer:
                 "override. Its relays stay as they are. A group that isn't locked stays as it is.",
                 [], lambda: self._release(group_id),
             )
-        if self._started:
-            await self.server.historize_node_data_change(nodes.historized, period=timedelta(days=1))
         self._groups[group_id] = nodes
         _LOGGER.info("%s.", group_title(group_id, group.channels))
         return nodes

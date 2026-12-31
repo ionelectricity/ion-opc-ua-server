@@ -15,6 +15,8 @@ from asyncua import ua
 from asyncua.ua import uaerrors
 from conftest import Harness, eventually
 
+from ion_opcua.history import History
+
 pytestmark = pytest.mark.anyio
 
 ON = ua.Variant(True, ua.VariantType.Boolean)
@@ -405,6 +407,31 @@ class Changes:
 
     def datachange_notification(self, node: Any, value: Any, data: Any) -> None:
         self.statuses.append(data.monitored_item.Value.StatusCode.value)
+
+
+async def test_a_group_comes_with_its_values(start: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = await start()
+    prepare = History.new_historized_node
+
+    async def slowly(self: History, *arguments: Any) -> None:  # as on a slow SD card
+        await asyncio.sleep(0.3)
+        await prepare(self, *arguments)
+
+    # While the history file makes a new group's tables, the server answers clients.
+    monkeypatch.setattr(History, "new_historized_node", slowly)
+    harness.device.control({"groups": [1, 2, 3, 4]})
+
+    async def appeared() -> bool:
+        return "group3" in await groups(harness)
+
+    await eventually(appeared)
+    assert await harness.value("group3.Channels") == ["channel3"]  # not BadWaitingForInitialData
+    assert (await harness.data("group3.On")).StatusCode.is_good()
+
+    async def kept() -> list[Any]:  # and the history has the group's values from the start
+        return await harness.node("group3.On").read_raw_history()
+
+    assert all(value.StatusCode.is_good() for value in await eventually(kept))
 
 
 async def test_the_relay_goes_away(start: Any) -> None:
