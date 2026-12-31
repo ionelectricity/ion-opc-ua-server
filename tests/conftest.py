@@ -144,9 +144,9 @@ async def connect(config: Config) -> tuple[Client, int]:
 
 @pytest.fixture
 async def start(tmp_path: Path, ion_sim: Any) -> AsyncIterator[Callable[..., Awaitable[Harness]]]:
-    """start(device=None, tls=None, server=None, **relay_options) starts a simulated relay (groups 1,1,1,2 unless
-    another device is given), the driver and a client, and waits for the first reading unless the relay is
-    unreachable. Everything stops after the test."""
+    """start(device=None, tls=None, server=None, **relay_options) starts a simulated relay (channel1 to channel3 in
+    group1 and channel4 in group2, unless another device is given), the driver and a client, and waits for the first
+    reading unless the relay is unreachable. Everything stops after the test."""
     harnesses: list[Harness] = []
     sims: list[Any] = []
 
