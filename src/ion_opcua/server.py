@@ -387,9 +387,9 @@ class RelayServer:
             added = await self._show_groups(reading.groups, now)
             # Last, so that a client that sees Connected become true finds every other value updated too.
             await self._write("Connected", True, ua.VariantType.Boolean, when=now)
-            # Nothing above waits, so a client sees the reading whole: a new group comes with its values. Its
-            # history starts only now, since the history file is written on a thread of its own, and the server
-            # answers clients while it waits for it.
+            # Nothing since the lock was taken has waited, so clients see the reading whole: a new group comes with
+            # its values. Its history starts only now: that waits for the history file, which is written on a
+            # thread of its own, and the server answers clients meanwhile.
             if self._started:
                 for nodes in added:
                     await self.server.historize_node_data_change(nodes.historized, period=timedelta(days=1))
