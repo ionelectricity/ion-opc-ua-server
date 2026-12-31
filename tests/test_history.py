@@ -181,7 +181,8 @@ def test_events_are_stored_and_read_back(tmp_path: Path) -> None:
         )
         history = await open_history(tmp_path / "history.db")
         await history.new_event_source(device, [event_type])
-        when = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)  # no microseconds
+        # No microseconds, and within the 30 days the history keeps: a fixed date would be pruned at once later.
+        when = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
         generator.event.Channel = 2
         generator.event.Value = 196.5
         generator.event.Message = ua.LocalizedText("Voltage dip on channel 2")
