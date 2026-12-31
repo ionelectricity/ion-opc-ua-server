@@ -8,7 +8,7 @@ Work notes of the December marathon, unit `open-github-issues/integration-ion-op
 - **Ids in the address space.** The channel and group objects are `channel1` to `channel4` and `group1` to `group4`: browse names, node IDs and display names. A channel's `Group` and a group's `Channels` hold ids (String and String[]), and so does the power-quality event's `Channel`. The relay-change event's `Before` and `After`, four booleans by position, became `ChannelsOnBefore` and `ChannelsOnAfter`, the ids of the channels whose relays were on. Event messages and log lines name ids. No method takes a channel or a group as an argument, since each group's methods are on its object, so the methods are unchanged.
 - **Names.** What said SmartRelay says Circuits: the root object `Circuits`, the namespace URI `http://ionelectricity.com/UA/Circuits/`, `CircuitsEventType`, and the defaults of `name` (`iON Circuits`) and `history_file` (`circuits_history.db`). The distribution, module and command keep their neutral names, `ion-opcua` and `ion_opcua`. The README, `config.example.ini`, the package description and the docstrings say iON Circuits (the iON 4-Circuit Smart Relay), and "circuit" no longer stands for a channel. The README no longer says that the repository will be renamed: it is `ion-opc-ua-server`.
 - **Version 0.2.0.**
-- **Tests.** The simulator fallback looks in ion-lan-python's submodule: `Path(ion_lan.__file__).parents[2] / "ion-lan-simulator" / "simulator"`, for `<ion-lan-python>/src/ion_lan/__init__.py`. `ION_LAN_SIMULATOR` works as before. A new test checks the ids and names of the address space, and that the 0.1 names are unknown. Two fixes have nothing to do with ion-lan: `test_events_are_stored_and_read_back` stored an event dated 2026-11-29 in a history that keeps 30 days, so it failed from 2026-12-29 on (the event is now a day old); and `Harness.children()` read each child's name in a request of its own, which raced with a regrouping (`test_regrouping` failed once in four runs; the names now come with the browse).
+- **Tests.** The simulator fallback looks in ion-lan-python's submodule: `Path(ion_lan.__file__).parents[2] / "ion-lan-simulator" / "simulator"`, for `<ion-lan-python>/src/ion_lan/__init__.py`. `ION_LAN_SIMULATOR` works as before. New tests check the ids and names of the address space, that the 0.1 names are unknown, and the ids in ReleaseGroup and in the lock rule of manual override. Two fixes have nothing to do with ion-lan: `test_events_are_stored_and_read_back` stored an event dated 2026-11-29 in a history that keeps 30 days, so it failed from 2026-12-29 on (the event is now a day old); and `Harness.children()` read each child's name in a request of its own, which raced with a regrouping (`test_regrouping` failed once in four runs; the names now come with the browse).
 
 Merge order: ion-lan-python#1, ion-lan-python#2, then this branch. ion-lan-python#3 only changes words in ion-lan's messages and docs, and the suite passes on it too.
 
@@ -18,11 +18,11 @@ asyncua 2.1.0, pytest 9.2.0, anyio 4.17.0, aiosqlite 0.22.1, httpx 0.29.0, crypt
 
 | ion-lan | Python | Simulator found through | Result |
 |---|---|---|---|
-| 0.3.0, ion-lan-python#2 at 226db74, wheel | 3.12.13 | `ION_LAN_SIMULATOR` | 108 passed, 0 skipped |
-| 0.3.0, ion-lan-python#3 at 088fde0, wheel | 3.12.13 | `ION_LAN_SIMULATOR` | 108 passed, 0 skipped |
-| 0.3.0, ion-lan-python#2 at 226db74, `pip install -e` of the checkout | 3.12.13 | the fallback, in the submodule | 108 passed, 0 skipped |
-| 0.3.0, ion-lan-python#2 at 226db74, wheel | 3.10.20 | `ION_LAN_SIMULATOR` | 108 passed, 0 skipped |
-| 0.3.0, ion-lan-python#2 at f79ce5f (its head at 18:23 UTC), from a clone | 3.12.13 | `ION_LAN_SIMULATOR` | 108 passed, 0 skipped |
+| 0.3.0, ion-lan-python#2 at 226db74, wheel | 3.12.13 | `ION_LAN_SIMULATOR` | 109 passed, 0 skipped |
+| 0.3.0, ion-lan-python#3 at 088fde0, wheel | 3.12.13 | `ION_LAN_SIMULATOR` | 109 passed, 0 skipped |
+| 0.3.0, ion-lan-python#2 at 226db74, `pip install -e` of the checkout | 3.12.13 | the fallback, in the submodule | 109 passed, 0 skipped |
+| 0.3.0, ion-lan-python#2 at 226db74, wheel | 3.10.20 | `ION_LAN_SIMULATOR` | 109 passed, 0 skipped |
+| 0.3.0, ion-lan-python#2 at f79ce5f (its head at 18:23 UTC), from a clone | 3.12.13 | `ION_LAN_SIMULATOR` | 109 passed, 0 skipped |
 | 0.2.0 (ion-lan-python bb2902a), with the version 0.1 code (main, 93a4a56) | 3.12.13 | `ION_LAN_SIMULATOR` | 104 passed, 1 failed: the dated history test |
 | 0.3.0 at 226db74, with the version 0.1 code | 3.12.13 | `ION_LAN_SIMULATOR` | 77 passed, 28 failed: every reading raised AttributeError |
 

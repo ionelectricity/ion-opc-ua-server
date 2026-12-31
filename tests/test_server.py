@@ -99,7 +99,7 @@ async def test_channels_and_groups_are_named_by_id(start: Any) -> None:
         await harness.client.get_node(ua.NodeId("SmartRelay.Group2.SwitchGroup", harness.idx)).read_browse_name()
     with pytest.raises(uaerrors.BadInvalidArgument):
         await harness.call("group2.SwitchGroup", ua.Variant(2, ua.VariantType.Int32))
-    assert harness.device.state()["on"][3] is False  # nothing was sent
+    assert not [c for c in harness.device.state()["commands"] if c["method"] == "PATCH"]  # nothing was sent
 
 
 async def test_a_group_on_its_schedule_takes_no_switch_command(start: Any) -> None:

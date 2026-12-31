@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -207,6 +208,57 @@ def test_a_relay_clock_that_is_wrong(tmp_path: Path, caplog: pytest.LogCaptureFi
     assert server._source_time(WHEN + timedelta(hours=1), WHEN) == WHEN
     assert server._source_time(WHEN, WHEN) == WHEN
     assert "The relay's clock is right again." in caplog.text
+
+
+class FakeRelay:
+    """What _release() and _set_mode() ask of ion-lan's AsyncSmartRelay."""
+
+    def __init__(self, *groups: RelayGroup) -> None:
+        self.groups = {g.group: g for g in groups}
+        self.calls: list[tuple[object, ...]] = []
+
+    async def read_groups(self) -> dict[Group, RelayGroup]:
+        return self.groups
+
+    async def read(self) -> str:
+        self.calls.append(("read",))
+        return "reading"
+
+    async def set_mode(self, mode: RelayMode, *groups: Group, timeout: float) -> str:
+        self.calls.append(("set_mode", mode, groups))
+        return "reading"
+
+
+def test_release_and_the_lock_rule_name_groups_by_id(tmp_path: Path) -> None:
+    free = RelayGroup(
+        group="group1", channels=("channel1", "channel2"), on=True, pending=None, mode=RelayMode.SCHEDULE,
+        mode_cause=None, mode_pending=None,
+    )
+    tripped = RelayGroup(
+        group="group2", channels=("channel3", "channel4"), on=False, pending=None, mode=RelayMode.FAULT,
+        mode_cause="overvoltage", mode_pending=None,
+    )
+    relay = FakeRelay(free, tripped)
+    server = RelayServer(ServerConfig(history_file=str(tmp_path / "history.db")), relay)  # type: ignore[arg-type]
+
+    async def main() -> None:
+        await server._release(Group.GROUP1)  # not locked: nothing to release
+        await server._release(Group.GROUP2)
+        with pytest.raises(GroupError) as gone:  # an installer regrouped the channels meanwhile
+            await server._release(Group.GROUP3)
+        assert str(gone.value) == "group3 has no channels, so it doesn't exist. The relay's groups: group1, group2."
+        with pytest.raises(RelayLockedError) as caught:  # every group to manual override leaves a lock alone
+            await server._set_mode(None, "manual_override")
+        assert str(caught.value) == "Locked: group2 (fault). ReleaseGroup releases a locked group."
+        assert caught.value.groups == (Group.GROUP2,)
+        await server._set_mode(Group.GROUP1, "manual_override")  # group1 isn't locked
+
+    asyncio.run(main())
+    assert relay.calls == [
+        ("read",),
+        ("set_mode", RelayMode.MANUAL_OVERRIDE, (Group.GROUP2,)),
+        ("set_mode", RelayMode.MANUAL_OVERRIDE, (Group.GROUP1,)),
+    ]
 
 
 def test_the_command_line_explains_a_bad_configuration(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

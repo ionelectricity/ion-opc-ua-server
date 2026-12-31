@@ -119,7 +119,7 @@ Objects
     └── group1 … group4               the relay groups that exist ("group1 (channel1, channel2, channel3)")
 ```
 
-Channels and relay groups are named, never numbered ([ion-lan#7](https://github.com/ionelectricity/ion-lan/issues/7)). Their ids, `channel1` to `channel4` and `group1` to `group4`, are the browse names of their objects, and every value and event field that names a channel or a group holds its id. A client can follow such a value to its object: `channel4.Group` reads `group2`, the browse name of that group's object. No value is a list of four with a channel in each place.
+Channels and relay groups are named, never numbered ([ion-lan#7](https://github.com/ionelectricity/ion-lan/issues/7)). Their ids, `channel1` to `channel4` and `group1` to `group4`, are the browse names of their objects, and every value and event field that names a channel or a group holds its id. A client can follow such a value to its object: when `channel4.Group` reads `group2`, the group's object is `Circuits.group2`. No value is a list of four with a channel in each place.
 
 ### The relay
 
@@ -263,7 +263,7 @@ Version 0.2 names channels and relay groups by id, never by number ([ion-lan#7](
 | Default `history_file`: `smart_relay_history.db` | `circuits_history.db` |
 | ion-lan 0.2, from the ion-lan repository | ion-lan 0.3 (`ion-lan>=0.3,<0.4`), from [ion-lan-python](https://github.com/ionelectricity/ion-lan-python) |
 
-The methods and their arguments, the browse names of the variables, the status codes and the configuration options stay as they were.
+The methods and their arguments, the browse names of the variables, the status codes and the names of the configuration options stay as they were.
 
 - **History.** The history isn't carried over: the file's tables are named after the node IDs, which changed. With the default `history_file`, the server starts a new file, `circuits_history.db`; delete `smart_relay_history.db` when you no longer need it. A `history_file` set in the configuration keeps its old tables, unread.
 - **The state file carries on.** `sync_state.json` keeps its keys, so the server goes on with the next event, and the events that version 0.1 copied stay in the old history. To copy every event that the relay still keeps into the new history, delete `sync_state.json` before the first start; subscribers then get those events too.
