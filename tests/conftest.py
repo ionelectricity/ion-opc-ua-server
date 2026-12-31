@@ -108,7 +108,8 @@ class Harness:
         return await self.node(parent).call_method(self.node(path).nodeid, *arguments)
 
     async def children(self, path: str = "") -> list[str]:
-        return [(await child.read_browse_name()).Name for child in await self.node(path).get_children()]
+        # The names come with the browse, in one request: a group removed meanwhile can't fail a read of its name.
+        return [child.BrowseName.Name for child in await self.node(path).get_children_descriptions()]
 
     async def connected(self) -> bool:
         return bool(await self.value("Connected"))
