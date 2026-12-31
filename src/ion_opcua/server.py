@@ -1,9 +1,13 @@
 """The OPC UA side: the relay's address space, its methods, and its events with history.
 
     Objects/
-      SmartRelay                 the relay: identity, connection, totals, methods for every group
-        Channel1 ... Channel4    the measurements of each channel
-        Group1 ... Group4        the relay groups that exist, with their state and methods
+      Circuits                   the relay: identity, connection, totals, methods for every group
+        channel1 ... channel4    the measurements of each channel
+        group1 ... group4        the relay groups that exist, with their state and methods
+
+Channels and relay groups are named by their ids, as in ion-lan (ion-lan#7): "channel1" to "channel4" and "group1"
+to "group4" are the browse names of their objects, and every value or event field that names a channel or a group
+holds its id. None of them is a number or a list of four.
 
 Values come from ion-lan's readings, and the methods call ion-lan's commands. Nothing here talks to the relay
 directly.
@@ -18,7 +22,7 @@ import socket
 import sqlite3
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,11 +32,13 @@ from asyncua import Node, Server, ua
 from ion_lan import (
     AsyncSmartRelay,
     AuthenticationError,
+    Channel,
     CommandTimeoutError,
     DeviceBusyError,
     DeviceConnectionError,
     DeviceEvent,
     DeviceEventKind,
+    Group,
     GroupError,
     IonLanError,
     NoDataError,
@@ -57,11 +63,10 @@ from .history import History
 
 _LOGGER = logging.getLogger(__name__)
 
-NAMESPACE_URI = "http://ionelectricity.com/UA/SmartRelay/"
+NAMESPACE_URI = "http://ionelectricity.com/UA/Circuits/"
 PRODUCT_URI = "urn:ionelectricity.com:ion-opcua"
 MANUFACTURER = "iON Intelligent Electricity"
-ROOT = "SmartRelay"
-CHANNELS = (1, 2, 3, 4)
+ROOT = "Circuits"  # the relay object, named after the product, iON Circuits
 
 GOOD = ua.StatusCodes.Good
 WAITING = ua.StatusCodes.BadWaitingForInitialData  # before the first reading
@@ -111,7 +116,7 @@ class Measurement:
 CHANNEL_MEASUREMENTS = (
     Measurement("Voltage", "voltage", VOLT, "RMS voltage.", 0.0, 650.0),
     Measurement("Current", "current", AMPERE, "RMS current.", 0.0, 65.0),
-    Measurement("ActivePower", "active_power", WATT, "Active power; negative while the circuit exports.",
+    Measurement("ActivePower", "active_power", WATT, "Active power; negative while the channel exports.",
                 -32000.0, 32000.0),
     Measurement("ApparentPower", "apparent_power", VOLT_AMPERE, "Apparent power.", 0.0, 32000.0),
     Measurement("PowerFactor", "power_factor", ONE, "Power factor, -1 to 1; negative while exporting.", -1.0, 1.0),
@@ -159,10 +164,14 @@ def selected_mode(group: RelayGroup) -> str:
     return ""
 
 
-def group_title(group: int, channels: Sequence[int]) -> str:
-    """ "Group 1: channels 1, 2, 3" """
-    listed = ", ".join(str(c) for c in channels)
-    return f"Group {group}: channel{'s' if len(channels) > 1 else ''} {listed}"
+def group_title(group: Group, channels: Iterable[Channel]) -> str:
+    """A group object's display name, its id and its channels' ids: "group1 (channel1, channel2, channel3)" """
+    return f"{group} ({', '.join(str(c) for c in channels)})"
+
+
+def channels_on(relays: Mapping[Channel, bool]) -> list[str]:
+    """The ids of the channels whose relays are on, in id order: ["channel1", "channel3"]."""
+    return [str(channel) for channel in Channel if relays.get(channel)]
 
 
 def status_for(error: BaseException) -> int:
@@ -207,25 +216,21 @@ _PQ_NAMES = {
 
 
 def power_quality_message(event: PowerQualityEvent) -> str:
-    """ "Voltage dip on channel 2: 196 V for 0.12 s" """
+    """ "Voltage dip on channel2: 196 V for 0.12 s" """
     name = _PQ_NAMES.get(event.kind) or f"Voltage event {event.raw_type}"
     if event.kind is PowerQualityKind.INTERRUPTION:
-        return f"{name} on channel {event.channel} for {_seconds(event.duration)}"
-    return f"{name} on channel {event.channel}: {event.voltage:g} V for {_seconds(event.duration)}"
+        return f"{name} on {event.channel} for {_seconds(event.duration)}"
+    return f"{name} on {event.channel}: {event.voltage:g} V for {_seconds(event.duration)}"
 
 
 def relay_changed_message(event: RelayChanged) -> str:
-    """ "Channel 1 switched on; channels 2 and 3 switched off" """
+    """ "channel1 switched on; channel2 and channel3 switched off" """
     parts = []
     for on in (True, False):
         channels = [str(c.channel) for c in event.changes if c.on is on]
         if channels:
-            plural = "s" if len(channels) > 1 else ""
-            parts.append(f"channel{plural} {_join(channels)} switched {'on' if on else 'off'}")
-    if not parts:
-        return "The relay logged its relays' states; none switched"
-    text = "; ".join(parts)
-    return text[0].upper() + text[1:]
+            parts.append(f"{_join(channels)} switched {'on' if on else 'off'}")
+    return "; ".join(parts) or "The relay logged its relays' states; none switched"
 
 
 _DEVICE_MESSAGES = {
@@ -254,7 +259,7 @@ def _local_time(when: datetime) -> ua.TimeZoneDataType:
 @dataclass
 class _GroupNodes:
     node: Node
-    channels: tuple[int, ...]
+    channels: tuple[Channel, ...]
     historized: list[Node] = field(default_factory=list)
 
 
@@ -289,9 +294,9 @@ class RelayServer:
         self.server: Server = ConcurrentCallServer()
         self.server.iserver.history_manager.set_storage(self.history)
         self.idx = 0
-        self._nodes: dict[str, ua.NodeId] = {}  # "Channel1.Voltage": its node ID
+        self._nodes: dict[str, ua.NodeId] = {}  # "channel1.Voltage": its node ID
         self._values: dict[str, tuple[Any, ua.VariantType]] = {}  # the last value written to each
-        self._groups: dict[int, _GroupNodes] = {}
+        self._groups: dict[Group, _GroupNodes] = {}
         self._relay_node: Node | None = None
         self._generators: dict[str, Any] = {}
         self._event_types: list[Node] = []
@@ -372,13 +377,13 @@ class RelayServer:
             for m in RELAY_MEASUREMENTS:
                 await self._write(m.name, getattr(reading, m.attribute) * m.scale, ua.VariantType.Double,
                                   measured, measured_at)
-            for channel in reading.channels:
-                prefix = f"Channel{channel.channel}."
+            for channel in reading.channels.values():
+                prefix = f"{channel.channel}."
                 for m in CHANNEL_MEASUREMENTS:
                     await self._write(prefix + m.name, getattr(channel, m.attribute) * m.scale,
                                       ua.VariantType.Double, measured, measured_at)
                 await self._write(prefix + "RelayOn", channel.relay_on, ua.VariantType.Boolean, when=now)
-                await self._write(prefix + "Group", channel.group, ua.VariantType.UInt32, when=now)
+                await self._write(prefix + "Group", str(channel.group), ua.VariantType.String, when=now)
             await self._show_groups(reading.groups, now)
             # Last, so that a client that sees Connected become true finds every other value updated too.
             await self._write("Connected", True, ua.VariantType.Boolean, when=now)
@@ -419,11 +424,11 @@ class RelayServer:
         source, source_name = relay.nodeid, ROOT
         if isinstance(event, PowerQualityEvent):
             generator = self._generators["PowerQuality"]
-            if event.channel in CHANNELS:
-                source, source_name = self._node(f"Channel{event.channel}"), f"Channel{event.channel}"
+            channel = str(event.channel)  # one of the four: ion-lan skips a record that names another
+            source, source_name = self._node(channel), channel
             fields = {
                 "Kind": event.kind.value,
-                "Channel": event.channel,
+                "Channel": channel,
                 "StartTime": event.start,
                 "DurationMs": round(event.duration * 1000),
                 "Voltage": event.voltage,
@@ -432,7 +437,7 @@ class RelayServer:
             message, severity = power_quality_message(event), _PQ_SEVERITY.get(event.kind, 500)
         elif isinstance(event, RelayChanged):
             generator = self._generators["RelayChanged"]
-            fields = {"Before": list(event.before), "After": list(event.after)}
+            fields = {"ChannelsOnBefore": channels_on(event.before), "ChannelsOnAfter": channels_on(event.after)}
             message, severity = relay_changed_message(event), 300
         else:
             generator = self._generators["Device"]
@@ -477,7 +482,7 @@ class RelayServer:
     async def _build(self) -> list[Node]:
         """The relay, its channels and the event types. The groups follow with the first reading."""
         objects = self.server.nodes.objects
-        relay = await self._add_object(objects, "", ROOT, self.config.name, "An iON Smart Relay.")
+        relay = await self._add_object(objects, "", ROOT, self.config.name, "An iON Circuits relay.")
         self._relay_node = relay
         historized = []
         for name, description in (
@@ -496,11 +501,9 @@ class RelayServer:
         ))
         for m in RELAY_MEASUREMENTS:
             historized.append(await self._add_analog(relay, m.name, m))
-        for channel in CHANNELS:
-            path = f"Channel{channel}"
-            node = await self._add_object(
-                relay, path, path, f"Channel {channel}", f"The measurements of channel {channel}."
-            )
+        for channel in Channel:
+            path = str(channel)
+            node = await self._add_object(relay, path, path, path, f"The measurements of {channel}.")
             await relay.add_reference(node.nodeid, ua.ObjectIds.HasEventSource)
             for m in CHANNEL_MEASUREMENTS:
                 historized.append(await self._add_analog(node, f"{path}.{m.name}", m))
@@ -508,7 +511,8 @@ class RelayServer:
                 node, f"{path}.RelayOn", False, ua.VariantType.Boolean, "Whether the channel's relay is on (closed)."
             ))
             await self._add_variable(
-                node, f"{path}.Group", 0, ua.VariantType.UInt32, "The relay group the channel is in."
+                node, f"{path}.Group", "", ua.VariantType.String,
+                "The id of the relay group the channel is in: group1 to group4.",
             )
         if self._relay is not None:
             await self._add_method(
@@ -527,20 +531,21 @@ class RelayServer:
 
     async def _add_event_types(self, relay: Node) -> None:
         base = await self._add_event_type(
-            "SmartRelayEventType", ua.ObjectIds.BaseEventType, [("RecordIndex", ua.VariantType.UInt32)]
+            "CircuitsEventType", ua.ObjectIds.BaseEventType, [("RecordIndex", ua.VariantType.UInt32)]
         )
         power_quality = await self._add_event_type("PowerQualityEventType", base.nodeid, [
             ("Kind", ua.VariantType.String),
-            ("Channel", ua.VariantType.UInt32),
+            ("Channel", ua.VariantType.String),  # the channel's id, channel1 to channel4
             ("StartTime", ua.VariantType.DateTime),
             ("DurationMs", ua.VariantType.UInt32),
             ("Voltage", ua.VariantType.Double),
             ("SteadyStateChange", ua.VariantType.Double),
         ])
-        # Before and After hold each channel's relay, channel 1 first.
+        # The ids of the channels whose relays were on before and after: ["channel1", "channel2"], not a list of
+        # four booleans.
         relay_changed = await self._add_event_type(
             "RelayChangedEventType", base.nodeid,
-            [("Before", ua.VariantType.Boolean), ("After", ua.VariantType.Boolean)], arrays=True,
+            [("ChannelsOnBefore", ua.VariantType.String), ("ChannelsOnAfter", ua.VariantType.String)], arrays=True,
         )
         device = await self._add_event_type("DeviceEventType", base.nodeid, [
             ("Kind", ua.VariantType.String),
@@ -558,8 +563,7 @@ class RelayServer:
         parent = self.server.get_node(base)
         event_type = await parent.add_object_type(ua.NodeId(name, idx), ua.QualifiedName(name, idx))
         for field_name, variant_type in fields:
-            default = ua.get_default_value(variant_type)
-            value = [default] * len(CHANNELS) if arrays else default
+            value = [] if arrays else ua.get_default_value(variant_type)
             prop = await event_type.add_property(
                 ua.NodeId(f"{name}.{field_name}", idx), ua.QualifiedName(field_name, idx),
                 ua.Variant(value, variant_type), datatype=ua.NodeId(variant_type.value),
@@ -675,23 +679,22 @@ class RelayServer:
 
     # Groups
 
-    async def _show_groups(self, groups: Iterable[RelayGroup], now: datetime) -> None:
-        current = {g.group: g for g in groups}
-        for number in sorted(set(self._groups) - set(current)):
-            await self._remove_group(number)
-        for number, group in sorted(current.items()):
-            nodes = self._groups.get(number)
+    async def _show_groups(self, groups: Mapping[Group, RelayGroup], now: datetime) -> None:
+        for gone in [g for g in Group if g in self._groups and g not in groups]:
+            await self._remove_group(gone)
+        for group in groups.values():
+            nodes = self._groups.get(group.group)
             if nodes is None:
                 nodes = await self._add_group(group)
             elif nodes.channels != group.channels:
                 nodes.channels = group.channels
+                title = group_title(group.group, group.channels)
                 await self.server.write_attribute_value(
-                    nodes.node.nodeid, ua.DataValue(ua.Variant(ua.LocalizedText(group_title(number, group.channels)))),
-                    ua.AttributeIds.DisplayName,
+                    nodes.node.nodeid, ua.DataValue(ua.Variant(ua.LocalizedText(title))), ua.AttributeIds.DisplayName
                 )
-                _LOGGER.info("%s now.", group_title(number, group.channels))
-            prefix = f"Group{number}."
-            await self._write(prefix + "Channels", list(group.channels), ua.VariantType.UInt32, when=now)
+                _LOGGER.info("%s now.", title)
+            prefix = f"{group.group}."
+            await self._write(prefix + "Channels", [str(c) for c in group.channels], ua.VariantType.String, when=now)
             await self._write(prefix + "On", group.on, ua.VariantType.Boolean, when=now)
             await self._write(prefix + "Mode", selected_mode(group), ua.VariantType.String, when=now)
             await self._write(prefix + "ReportedMode", group.mode.value, ua.VariantType.String, when=now)
@@ -702,15 +705,17 @@ class RelayServer:
             await self._write(prefix + "Switchable", group.switchable, ua.VariantType.Boolean, when=now)
 
     async def _add_group(self, group: RelayGroup) -> _GroupNodes:
-        number, relay = group.group, self._relay_node
+        group_id, relay = group.group, self._relay_node
         assert relay is not None
-        path = f"Group{number}"
+        path = str(group_id)
         node = await self._add_object(
-            relay, path, path, group_title(number, group.channels),
-            f"Relay group {number}: channels whose relays switch together, with one mode.",
+            relay, path, path, group_title(group_id, group.channels),
+            "A relay group: channels whose relays switch together, with one mode.",
         )
         nodes = _GroupNodes(node, group.channels)
-        await self._add_variable(node, f"{path}.Channels", [1], ua.VariantType.UInt32, "The channels in the group.")
+        await self._add_variable(
+            node, f"{path}.Channels", [], ua.VariantType.String, "The ids of the channels in the group, in order."
+        )
         variables = [
             (f"{path}.On", False, ua.VariantType.Boolean, "Whether the group's relays are on (closed)."),
             (f"{path}.Mode", "", ua.VariantType.String,
@@ -736,29 +741,29 @@ class RelayServer:
         if self._relay is not None:
             await self._add_method(
                 node, f"{path}.SwitchGroup", "Switch the group on or off. The group must be in manual override.",
-                [ON_INPUT], lambda on: self._switch(number, on),
+                [ON_INPUT], lambda on: self._switch(group_id, on),
             )
             await self._add_method(
                 node, f"{path}.SetGroupMode",
                 "Choose what drives the group: schedule, manual_override or managed. A locked group takes no mode "
                 "until ReleaseGroup.",
-                [MODE_INPUT], lambda mode: self._set_mode(number, mode),
+                [MODE_INPUT], lambda mode: self._set_mode(group_id, mode),
             )
             await self._add_method(
                 node, f"{path}.ReleaseGroup",
                 "Release a locked group (after a protection trip or a switch on the panel) by putting it in manual "
                 "override. Its relays stay as they are. A group that isn't locked stays as it is.",
-                [], lambda: self._release(number),
+                [], lambda: self._release(group_id),
             )
         if self._started:
             await self.server.historize_node_data_change(nodes.historized, period=timedelta(days=1))
-        self._groups[number] = nodes
-        _LOGGER.info("%s.", group_title(number, group.channels))
+        self._groups[group_id] = nodes
+        _LOGGER.info("%s.", group_title(group_id, group.channels))
         return nodes
 
-    async def _remove_group(self, number: int) -> None:
-        nodes = self._groups.pop(number)
-        prefix = f"Group{number}."
+    async def _remove_group(self, group: Group) -> None:
+        nodes = self._groups.pop(group)
+        prefix = f"{group}."
         paths = [p for p in self._nodes if p.startswith(prefix)]
         # Clients that monitor the group's values see them go, before the nodes do: asyncua doesn't tell them.
         gone = ua.DataValue(StatusCode=ua.StatusCode(ua.StatusCodes.BadNodeIdUnknown))
@@ -770,7 +775,7 @@ class RelayServer:
         for path in paths:
             del self._nodes[path]
             self._values.pop(path, None)
-        _LOGGER.info("Group %d has no channels any more, so it was removed.", number)
+        _LOGGER.info("%s has no channels any more, so it was removed.", group)
 
     # Values
 
@@ -830,13 +835,13 @@ class RelayServer:
         assert self._relay is not None
         return self._relay
 
-    async def _switch(self, group: int | None, on: bool) -> RelayReading:
+    async def _switch(self, group: Group | None, on: bool) -> RelayReading:
         relay, groups = self._commands(), () if group is None else (group,)
         if on:
             return await relay.turn_on(*groups, timeout=self._command_timeout)
         return await relay.turn_off(*groups, timeout=self._command_timeout)
 
-    async def _set_mode(self, group: int | None, text: str) -> RelayReading:
+    async def _set_mode(self, group: Group | None, text: str) -> RelayReading:
         mode = parse_mode(text)
         if mode is None:
             names = ", ".join(m.value for m in RelayMode.COMMANDABLE)
@@ -845,18 +850,21 @@ class RelayServer:
         if mode is RelayMode.MANUAL_OVERRIDE:
             # Manual override also releases a locked group. Releasing a protection trip should be a decision of
             # its own, so here only ReleaseGroup does it, and a client taking control of every group doesn't.
-            locked = [g for g in await relay.read_groups() if g.locked and (group is None or g.group == group)]
+            current = await relay.read_groups()
+            locked = [g for g in current.values() if g.locked and (group is None or g.group == group)]
             if locked:
-                listed = ", ".join(f"group {g.group} ({g.mode.value})" for g in locked)
+                listed = ", ".join(f"{g.group} ({g.mode.value})" for g in locked)
                 message = f"Locked: {listed}. ReleaseGroup releases a locked group."
                 raise RelayLockedError(message, [g.group for g in locked])
         return await relay.set_mode(mode, *groups, timeout=self._command_timeout)
 
-    async def _release(self, group: int) -> RelayReading:
+    async def _release(self, group: Group) -> RelayReading:
         relay = self._commands()
         current = await relay.read_groups()
-        if not any(g.group == group and g.locked for g in current):
-            if not any(g.group == group for g in current):
-                raise GroupError(f"Group {group} has no channels, so it doesn't exist.")
+        found = current.get(group)
+        if found is None:
+            existing = ", ".join(str(g) for g in current) or "none"
+            raise GroupError(f"{group} has no channels, so it doesn't exist. The relay's groups: {existing}.")
+        if not found.locked:
             return await relay.read()  # not locked: nothing to release, and its mode stays as it is
         return await relay.set_mode(RelayMode.MANUAL_OVERRIDE, group, timeout=self._command_timeout)

@@ -28,7 +28,7 @@ async def serve(driver: Driver) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="ion-opcua", description="An OPC UA server for one iON Smart Relay on the local network."
+        prog="ion-opcua", description="An OPC UA server for one iON Circuits relay on the local network."
     )
     parser.add_argument("config", help="the configuration file; config.example.ini describes it")
     parser.add_argument("-v", "--verbose", action="store_true", help="log debug messages too")

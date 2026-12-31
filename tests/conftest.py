@@ -1,8 +1,9 @@
 """Shared test fixtures: a simulated relay, the driver serving it, and an OPC UA client.
 
-The simulator comes with ion-lan's repository (simulator/ion_sim.py), not with its package. The tests find it
-through the environment variable ION_LAN_SIMULATOR (the simulator folder or ion_sim.py itself), or next to an
-ion-lan installed from a checkout with `pip install -e`. Without it, the tests that need it are skipped.
+The simulator is ion-lan-simulator's simulator/ion_sim.py. It isn't in ion-lan's package: ion-lan-python has it as a
+git submodule. The tests find it through the environment variable ION_LAN_SIMULATOR (the simulator folder or
+ion_sim.py itself), or in that submodule next to an ion-lan installed with `pip install -e` from a clone of
+ion-lan-python. Without it, the tests that need it are skipped.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from asyncua import Client, Node, ua
 
 from ion_opcua.config import Config, RelayConfig, ServerConfig
 from ion_opcua.driver import Driver
-from ion_opcua.server import NAMESPACE_URI
+from ion_opcua.server import NAMESPACE_URI, ROOT
 
 
 def _simulator_folder() -> Path | None:
@@ -32,7 +33,8 @@ def _simulator_folder() -> Path | None:
         return path.parent if path.is_file() else path
     import ion_lan
 
-    candidate = Path(ion_lan.__file__).resolve().parents[3] / "simulator"
+    # <ion-lan-python>/src/ion_lan/__init__.py, and the submodule at <ion-lan-python>/ion-lan-simulator
+    candidate = Path(ion_lan.__file__).resolve().parents[2] / "ion-lan-simulator" / "simulator"
     return candidate if (candidate / "ion_sim.py").is_file() else None
 
 
@@ -48,13 +50,13 @@ def anyio_backend() -> str:
 
 @pytest.fixture(scope="session")
 def ion_sim() -> Any:
-    return pytest.importorskip("ion_sim", reason="needs ion-lan's simulator: set ION_LAN_SIMULATOR")
+    return pytest.importorskip("ion_sim", reason="needs ion-lan-simulator's simulator: set ION_LAN_SIMULATOR")
 
 
 @pytest.fixture(scope="session")
 def certs(tmp_path_factory: pytest.TempPathFactory, ion_sim: Any) -> Path:
     """A folder with ca.pem, server.pem/.key and client.pem/.key."""
-    make_certs = pytest.importorskip("make_certs", reason="needs ion-lan's simulator folder")
+    make_certs = pytest.importorskip("make_certs", reason="needs ion-lan-simulator's simulator folder")
     return make_certs.make_certs(tmp_path_factory.mktemp("certs"))
 
 
@@ -93,7 +95,7 @@ class Harness:
         return self.sim.device
 
     def node(self, path: str = "") -> Node:
-        return self.client.get_node(ua.NodeId(f"SmartRelay.{path}" if path else "SmartRelay", self.idx))
+        return self.client.get_node(ua.NodeId(f"{ROOT}.{path}" if path else ROOT, self.idx))
 
     async def value(self, path: str) -> Any:
         return await self.node(path).read_value()

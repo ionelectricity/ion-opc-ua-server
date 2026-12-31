@@ -26,7 +26,7 @@ def mode(name: str) -> ua.Variant:
 
 
 async def groups(harness: Harness) -> list[str]:
-    return sorted(name for name in await harness.children() if name.startswith("Group"))
+    return sorted(name for name in await harness.children() if name.startswith("group"))
 
 
 async def test_measurements_and_groups(start: Any) -> None:
@@ -36,56 +36,90 @@ async def test_measurements_and_groups(start: Any) -> None:
     assert await harness.value("ControllerVersion") == "1.4.2"
     assert await harness.value("Stale") is False
 
-    voltage = await harness.data("Channel1.Voltage")
+    voltage = await harness.data("channel1.Voltage")
     assert voltage.StatusCode.is_good()
     assert 200 < voltage.Value.Value < 260
     assert voltage.Value.VariantType == ua.VariantType.Double
-    units = await harness.node("Channel1.Voltage").get_child("0:EngineeringUnits")
+    units = await harness.node("channel1.Voltage").get_child("0:EngineeringUnits")
     assert (await units.read_value()).DisplayName.Text == "V"
-    limits = await (await harness.node("Channel1.Voltage").get_child("0:EURange")).read_value()
+    limits = await (await harness.node("channel1.Voltage").get_child("0:EURange")).read_value()
     assert (limits.Low, limits.High) == (0.0, 650.0)
-    exported = await harness.value("Channel2.ActivePower")
-    assert exported < 0  # the simulator's channel 2 is a generator
-    assert 0 <= await harness.value("Channel3.CurrentTHD") <= 100  # percent
-    assert await harness.value("Channel4.Group") == 2
+    exported = await harness.value("channel2.ActivePower")
+    assert exported < 0  # the simulator's channel2 is a generator
+    assert 0 <= await harness.value("channel3.CurrentTHD") <= 100  # percent
+    assert await harness.value("channel1.Group") == "group1"
+    assert await harness.value("channel4.Group") == "group2"
 
-    assert await groups(harness) == ["Group1", "Group2"]
-    assert (await harness.node("Group1").read_display_name()).Text == "Group 1: channels 1, 2, 3"
-    assert (await harness.node("Group2").read_display_name()).Text == "Group 2: channel 4"
-    assert await harness.value("Group1.Channels") == [1, 2, 3]
-    assert await harness.value("Group1.Mode") == "schedule"
-    assert await harness.value("Group1.ReportedMode") == "schedule"
-    assert await harness.value("Group1.ModeCause") == ""
-    assert await harness.value("Group1.PendingMode") == ""
-    assert await harness.value("Group1.Locked") is False
-    assert await harness.value("Group1.Switchable") is False
-    assert sorted(await harness.children("Group1")) == sorted([
+    assert await groups(harness) == ["group1", "group2"]
+    assert (await harness.node("group1").read_display_name()).Text == "group1 (channel1, channel2, channel3)"
+    assert (await harness.node("group2").read_display_name()).Text == "group2 (channel4)"
+    assert await harness.value("group1.Channels") == ["channel1", "channel2", "channel3"]
+    assert await harness.value("group1.Mode") == "schedule"
+    assert await harness.value("group1.ReportedMode") == "schedule"
+    assert await harness.value("group1.ModeCause") == ""
+    assert await harness.value("group1.PendingMode") == ""
+    assert await harness.value("group1.Locked") is False
+    assert await harness.value("group1.Switchable") is False
+    assert sorted(await harness.children("group1")) == sorted([
         "Channels", "On", "Mode", "ReportedMode", "ModeCause", "PendingMode", "Locked", "Switchable",
         "SwitchGroup", "SetGroupMode", "ReleaseGroup",
     ])
     assert (await harness.client.nodes.server.read_display_name()).Text  # the server answers its own nodes
     names = await harness.client.get_namespace_array()
-    assert "http://ionelectricity.com/UA/SmartRelay/" in names
+    assert "http://ionelectricity.com/UA/Circuits/" in names
+
+
+async def test_channels_and_groups_are_named_by_id(start: Any) -> None:
+    harness = await start()
+    root = harness.node()
+    assert (await root.read_browse_name()).Name == "Circuits"
+    assert (await root.read_display_name()).Text == "iON Circuits"  # the configured name
+    assert set(await harness.children()) == {
+        "SerialNumber", "FirmwareVersion", "ControllerVersion", "Connected", "Stale", "ActivePower",
+        "EnergyImported", "EnergyExported", "SwitchAllGroups", "SetAllGroupsMode",
+        "channel1", "channel2", "channel3", "channel4", "group1", "group2",
+    }
+    for path in ("channel1", "channel4", "group2"):
+        node = harness.node(path)
+        assert node.nodeid == ua.NodeId(f"Circuits.{path}", harness.idx)
+        assert (await node.read_browse_name()).Name == path
+    assert (await harness.node("channel3").read_display_name()).Text == "channel3"
+    # The values that name a channel or a group are ids: the browse names of their objects.
+    group = await harness.value("channel4.Group")
+    assert (await harness.node(group).read_browse_name()).Name == group == "group2"
+    for channel in await harness.value("group1.Channels"):
+        assert (await harness.node(channel).read_browse_name()).Name == channel
+    assert await harness.node("channel1.Group").read_data_type_as_variant_type() == ua.VariantType.String
+    assert await harness.node("group1.Channels").read_data_type_as_variant_type() == ua.VariantType.String
+    # The numbered names of version 0.1 are gone, and a number is no argument for a switch.
+    for old in ("Channel1.Voltage", "Group1.On"):
+        with pytest.raises(uaerrors.BadNodeIdUnknown):
+            await harness.value(old)
+    with pytest.raises(uaerrors.BadNodeIdUnknown):
+        await harness.client.get_node(ua.NodeId("SmartRelay.Group2.SwitchGroup", harness.idx)).read_browse_name()
+    with pytest.raises(uaerrors.BadInvalidArgument):
+        await harness.call("group2.SwitchGroup", ua.Variant(2, ua.VariantType.Int32))
+    assert harness.device.state()["on"][3] is False  # nothing was sent
 
 
 async def test_a_group_on_its_schedule_takes_no_switch_command(start: Any) -> None:
     harness = await start()
     with pytest.raises(uaerrors.BadInvalidState):
-        await harness.call("Group1.SwitchGroup", OFF)
+        await harness.call("group1.SwitchGroup", OFF)
     assert harness.device.state()["on"][:3] == [True, True, True]  # nothing was sent
 
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))
-    assert await harness.value("Group1.Mode") == "manual_override"  # shown as soon as the call returns
-    assert await harness.value("Group1.Switchable") is True
+    await harness.call("group1.SetGroupMode", mode("manual_override"))
+    assert await harness.value("group1.Mode") == "manual_override"  # shown as soon as the call returns
+    assert await harness.value("group1.Switchable") is True
 
-    await harness.call("Group1.SwitchGroup", OFF)  # returns once the relay reports the group off
-    assert await harness.value("Group1.On") is False
-    assert [await harness.value(f"Channel{n}.RelayOn") for n in (1, 2, 3)] == [False, False, False]
+    await harness.call("group1.SwitchGroup", OFF)  # returns once the relay reports the group off
+    assert await harness.value("group1.On") is False
+    assert [await harness.value(f"{c}.RelayOn") for c in ("channel1", "channel2", "channel3")] == [False] * 3
     assert harness.device.state()["on"][:3] == [False, False, False]
-    assert await harness.value("Group2.On") is False  # the simulator's channel 4 starts off
+    assert await harness.value("group2.On") is False  # the simulator's channel4 starts off
 
-    await harness.call("Group1.SetGroupMode", mode("Schedule"))  # any case
-    assert await harness.value("Group1.Mode") == "schedule"
+    await harness.call("group1.SetGroupMode", mode("Schedule"))  # any case
+    assert await harness.value("group1.Mode") == "schedule"
 
 
 async def test_a_locked_group_takes_only_its_release(start: Any) -> None:
@@ -93,28 +127,28 @@ async def test_a_locked_group_takes_only_its_release(start: Any) -> None:
     harness.device.control({"fault": {"2": "overvoltage"}})
 
     async def locked() -> bool:
-        return bool(await harness.value("Group2.Locked"))
+        return bool(await harness.value("group2.Locked"))
 
     await eventually(locked)
-    assert await harness.value("Group2.ReportedMode") == "fault"
-    assert await harness.value("Group2.ModeCause") == "overvoltage"
-    assert await harness.value("Group2.Mode") == ""
+    assert await harness.value("group2.ReportedMode") == "fault"
+    assert await harness.value("group2.ModeCause") == "overvoltage"
+    assert await harness.value("group2.Mode") == ""
     with pytest.raises(uaerrors.BadInvalidState):
-        await harness.call("Group2.SwitchGroup", ON)
+        await harness.call("group2.SwitchGroup", ON)
     with pytest.raises(uaerrors.BadInvalidState):
-        await harness.call("Group2.SetGroupMode", mode("schedule"))
+        await harness.call("group2.SetGroupMode", mode("schedule"))
     with pytest.raises(uaerrors.BadInvalidState):  # manual override releases a lock only through ReleaseGroup
-        await harness.call("Group2.SetGroupMode", mode("manual_override"))
+        await harness.call("group2.SetGroupMode", mode("manual_override"))
     with pytest.raises(uaerrors.BadInvalidState):  # so taking control of every group leaves the lock alone
         await harness.call("SetAllGroupsMode", mode("manual_override"))
-    assert await harness.value("Group2.Locked") is True
-    assert await harness.value("Group1.Mode") == "schedule"  # all or nothing
+    assert await harness.value("group2.Locked") is True
+    assert await harness.value("group1.Mode") == "schedule"  # all or nothing
 
-    await harness.call("Group2.ReleaseGroup")
-    assert await harness.value("Group2.Locked") is False
-    assert await harness.value("Group2.Mode") == "manual_override"
-    await harness.call("Group2.SwitchGroup", ON)
-    assert await harness.value("Group2.On") is True
+    await harness.call("group2.ReleaseGroup")
+    assert await harness.value("group2.Locked") is False
+    assert await harness.value("group2.Mode") == "manual_override"
+    await harness.call("group2.SwitchGroup", ON)
+    assert await harness.value("group2.On") is True
     assert harness.device.state()["on"][3] is True
 
 
@@ -123,19 +157,19 @@ async def test_a_group_switched_on_the_panel(start: Any) -> None:
     harness.device.control({"local_control": {"1": False}})
 
     async def switched_off_by_hand() -> bool:
-        return await harness.value("Group1.ReportedMode") == "local_control" and not await harness.value("Group1.On")
+        return await harness.value("group1.ReportedMode") == "local_control" and not await harness.value("group1.On")
 
     await eventually(switched_off_by_hand)
-    assert await harness.value("Group1.Locked") is True
-    await harness.call("Group1.ReleaseGroup")
-    assert await harness.value("Group1.Mode") == "manual_override"
-    assert await harness.value("Group1.On") is False  # the relays stay as the panel left them
+    assert await harness.value("group1.Locked") is True
+    await harness.call("group1.ReleaseGroup")
+    assert await harness.value("group1.Mode") == "manual_override"
+    assert await harness.value("group1.On") is False  # the relays stay as the panel left them
 
 
 async def test_releasing_a_group_that_is_not_locked(start: Any) -> None:
     harness = await start()
-    await harness.call("Group1.ReleaseGroup")  # nothing to release
-    assert await harness.value("Group1.Mode") == "schedule"  # still on its schedule
+    await harness.call("group1.ReleaseGroup")  # nothing to release
+    assert await harness.value("group1.Mode") == "schedule"  # still on its schedule
     assert not [c for c in harness.device.state()["commands"] if c["method"] == "PATCH"]
 
 
@@ -144,27 +178,27 @@ async def test_demand_management(start: Any) -> None:
     harness.device.control({"chip_mode": {"2": "managed_demandcontrol"}})
 
     async def managed() -> bool:
-        return await harness.value("Group2.ModeCause") == "demandcontrol"
+        return await harness.value("group2.ModeCause") == "demandcontrol"
 
     await eventually(managed)
-    assert await harness.value("Group2.Mode") == "managed"
-    assert await harness.value("Group2.ReportedMode") == "managed"
-    assert await harness.value("Group2.Switchable") is False
+    assert await harness.value("group2.Mode") == "managed"
+    assert await harness.value("group2.ReportedMode") == "managed"
+    assert await harness.value("group2.Switchable") is False
     with pytest.raises(uaerrors.BadInvalidState):
-        await harness.call("Group2.SwitchGroup", ON)
+        await harness.call("group2.SwitchGroup", ON)
 
 
 async def test_other_requests_are_answered_during_a_call(start: Any) -> None:
     harness = await start()
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))
-    switch = asyncio.ensure_future(harness.call("Group1.SwitchGroup", OFF))  # waits 3 s after the mode change
+    await harness.call("group1.SetGroupMode", mode("manual_override"))
+    switch = asyncio.ensure_future(harness.call("group1.SwitchGroup", OFF))  # waits 3 s after the mode change
     await asyncio.sleep(0.5)
     began = time.monotonic()
-    assert await harness.value("Group1.Mode") == "manual_override"
+    assert await harness.value("group1.Mode") == "manual_override"
     assert time.monotonic() - began < 1.0
     assert not switch.done()
     await switch
-    assert await harness.value("Group1.On") is False
+    assert await harness.value("group1.On") is False
 
 
 async def test_every_group_at_once(start: Any) -> None:
@@ -172,9 +206,9 @@ async def test_every_group_at_once(start: Any) -> None:
     with pytest.raises(uaerrors.BadInvalidState):  # both groups are on their schedule
         await harness.call("SwitchAllGroups", ON)
     await harness.call("SetAllGroupsMode", mode("manual-override"))
-    assert [await harness.value(f"Group{n}.Mode") for n in (1, 2)] == ["manual_override", "manual_override"]
+    assert [await harness.value(f"{g}.Mode") for g in ("group1", "group2")] == ["manual_override"] * 2
     await harness.call("SwitchAllGroups", ON)
-    assert [await harness.value(f"Group{n}.On") for n in (1, 2)] == [True, True]
+    assert [await harness.value(f"{g}.On") for g in ("group1", "group2")] == [True, True]
     assert harness.device.state()["on"] == [True, True, True, True]
     await harness.call("SwitchAllGroups", OFF)
     assert harness.device.state()["on"] == [False, False, False, False]
@@ -183,23 +217,23 @@ async def test_every_group_at_once(start: Any) -> None:
 async def test_wrong_arguments(start: Any) -> None:
     harness = await start()
     with pytest.raises(uaerrors.BadInvalidArgument):
-        await harness.call("Group1.SetGroupMode", mode("fault"))  # the relay only reports it
+        await harness.call("group1.SetGroupMode", mode("fault"))  # the relay only reports it
     with pytest.raises(uaerrors.BadInvalidArgument):
-        await harness.call("Group1.SetGroupMode", ua.Variant(2, ua.VariantType.Int32))
+        await harness.call("group1.SetGroupMode", ua.Variant(2, ua.VariantType.Int32))
     with pytest.raises(uaerrors.BadArgumentsMissing):
-        await harness.call("Group1.SwitchGroup")
+        await harness.call("group1.SwitchGroup")
     with pytest.raises(uaerrors.BadTooManyArguments):
-        await harness.call("Group1.SwitchGroup", ON, ON)
+        await harness.call("group1.SwitchGroup", ON, ON)
     with pytest.raises(uaerrors.BadInvalidArgument):
         await harness.call("SwitchAllGroups", ua.Variant("on", ua.VariantType.String))
 
 
 async def test_a_command_that_the_relay_does_not_carry_out(start: Any) -> None:
     harness = await start(command_timeout=1.5)
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))
+    await harness.call("group1.SetGroupMode", mode("manual_override"))
     harness.device.control({"stuck": [1]})
     with pytest.raises(uaerrors.BadTimeout):
-        await harness.call("Group1.SwitchGroup", OFF)
+        await harness.call("group1.SwitchGroup", OFF)
 
 
 class Events:
@@ -233,7 +267,7 @@ async def test_events_live_and_in_history(start: Any, tmp_path: Path) -> None:
 
     booted = await eventually(device_events)  # the simulator logs both when it starts
     assert sorted(e.Message.Text for e in booted) == ["The relay powered up", "The relay's clock was synchronised"]
-    assert all(e.SourceName == "SmartRelay" and e.Severity in (300, 500) for e in booted)
+    assert all(e.SourceName == "Circuits" and e.Severity in (300, 500) for e in booted)
 
     harness.device.control({"pq_event": {"channel": 2, "type": "DIP", "duration": 120, "value": 196.0, "dvss": 4.0}})
 
@@ -241,28 +275,29 @@ async def test_events_live_and_in_history(start: Any, tmp_path: Path) -> None:
         return [e for e in await history(harness) if getattr(e, "Kind", None) == "dip"]
 
     dip = (await eventually(dips))[0]
-    assert dip.Channel == 2
+    assert dip.Channel == "channel2"
     assert dip.DurationMs == 120
     assert dip.Voltage == pytest.approx(196.0)
     assert dip.SteadyStateChange == pytest.approx(4.0)
-    assert dip.SourceName == "Channel2"
-    assert dip.SourceNode == ua.NodeId("SmartRelay.Channel2", harness.idx)
-    assert dip.Message.Text == "Voltage dip on channel 2: 196 V for 0.12 s"
+    assert dip.SourceName == "channel2"
+    assert dip.SourceNode == ua.NodeId("Circuits.channel2", harness.idx)
+    assert dip.Message.Text == "Voltage dip on channel2: 196 V for 0.12 s"
     assert dip.Severity == 700
     assert dip.StartTime < dip.Time
     assert dip.RecordIndex == 0
 
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))
-    await harness.call("Group1.SwitchGroup", OFF)
+    await harness.call("group1.SetGroupMode", mode("manual_override"))
+    await harness.call("group1.SwitchGroup", OFF)
 
     async def switched() -> list[Any]:
-        return [e for e in await history(harness) if getattr(e, "After", None) == [False, False, False, False]]
+        return [e for e in await history(harness) if getattr(e, "ChannelsOnAfter", None) == []]
 
     change = (await eventually(switched))[0]
-    assert change.Before == [True, True, True, False]
-    assert change.Message.Text == "Channels 1, 2 and 3 switched off"
+    assert change.ChannelsOnBefore == ["channel1", "channel2", "channel3"]  # channel4 starts off
+    assert change.Message.Text == "channel1, channel2 and channel3 switched off"
+    assert change.SourceName == "Circuits"
 
-    wanted = {"Voltage dip on channel 2: 196 V for 0.12 s", "Channels 1, 2 and 3 switched off"}
+    wanted = {"Voltage dip on channel2: 196 V for 0.12 s", "channel1, channel2 and channel3 switched off"}
 
     async def live() -> bool:  # the power-up came before the subscriptions, the dip and the switch after
         return all(wanted <= {e.Message.Text for e in events.received} for events in (on_relay, on_server))
@@ -283,10 +318,10 @@ async def test_a_restart_carries_on_where_it_stopped(start: Any, tmp_path: Path)
         events = await history(harness)
         return events if len(events) >= 3 else []
 
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))
-    await harness.call("Group1.SwitchGroup", OFF)
+    await harness.call("group1.SetGroupMode", mode("manual_override"))
+    await harness.call("group1.SwitchGroup", OFF)
     before = await eventually(three)
-    voltages = await harness.node("Channel1.Voltage").read_raw_history()
+    voltages = await harness.node("channel1.Voltage").read_raw_history()
     assert voltages
 
     await harness.restart()
@@ -298,8 +333,8 @@ async def test_a_restart_carries_on_where_it_stopped(start: Any, tmp_path: Path)
 
     after = await eventually(four)
     assert len(after) == len(before) + 1  # nothing was copied twice
-    assert after[0].Message.Text == "Voltage swell on channel 1: 262 V for 0.04 s"  # newest first
-    assert len(await harness.node("Channel1.Voltage").read_raw_history()) >= len(voltages)
+    assert after[0].Message.Text == "Voltage swell on channel1: 262 V for 0.04 s"  # newest first
+    assert len(await harness.node("channel1.Voltage").read_raw_history()) >= len(voltages)
 
 
 async def test_an_earlier_state_file_is_carried_on(start: Any, tmp_path: Path, ion_sim: Any) -> None:
@@ -321,44 +356,47 @@ async def test_regrouping(start: Any) -> None:
     harness.device.control({"groups": [1, 2, 3, 4]})
 
     async def four_groups() -> bool:
-        return await groups(harness) == ["Group1", "Group2", "Group3", "Group4"]
+        return await groups(harness) == ["group1", "group2", "group3", "group4"]
 
     await eventually(four_groups)
-    assert (await harness.node("Group1").read_display_name()).Text == "Group 1: channel 1"
-    assert await harness.value("Group1.Channels") == [1]
-    assert await harness.value("Group3.Channels") == [3]
-    assert await harness.value("Channel2.Group") == 2
+    assert (await harness.node("group1").read_display_name()).Text == "group1 (channel1)"
+    assert await harness.value("group1.Channels") == ["channel1"]
+    assert await harness.value("group3.Channels") == ["channel3"]
+    assert await harness.value("channel2.Group") == "group2"
 
     changes = Changes()
     subscription = await harness.client.create_subscription(50, changes)
-    await subscription.subscribe_data_change(harness.node("Group2.On"))
+    await subscription.subscribe_data_change(harness.node("group2.On"))
     harness.device.control({"groups": [1, 1, 1, 1]})
 
     async def one_group() -> bool:
-        return await groups(harness) == ["Group1"]
+        return await groups(harness) == ["group1"]
 
     await eventually(one_group)
-    assert await harness.value("Group1.Channels") == [1, 2, 3, 4]
-    assert (await harness.node("Group1").read_display_name()).Text == "Group 1: channels 1, 2, 3, 4"
+    assert await harness.value("group1.Channels") == ["channel1", "channel2", "channel3", "channel4"]
+    assert await harness.value("channel4.Group") == "group1"
+    assert (await harness.node("group1").read_display_name()).Text == (
+        "group1 (channel1, channel2, channel3, channel4)"
+    )
 
-    async def told() -> bool:  # a client that monitored group 2 learns that it went
+    async def told() -> bool:  # a client that monitored group2 learns that it went
         return ua.StatusCodes.BadNodeIdUnknown in changes.statuses
 
     await eventually(told)
-    await harness.call("Group1.SetGroupMode", mode("manual_override"))  # the group's methods still work
-    await harness.call("Group1.SwitchGroup", ON)
+    await harness.call("group1.SetGroupMode", mode("manual_override"))  # the group's methods still work
+    await harness.call("group1.SwitchGroup", ON)
     assert harness.device.state()["on"] == [True, True, True, True]
 
-    harness.device.control({"groups": [1, 1, 1, 2]})  # and back: group 2 comes again, with its methods
+    harness.device.control({"groups": [1, 1, 1, 2]})  # and back: group2 comes again, with its methods
 
     async def two_groups() -> bool:
-        return await groups(harness) == ["Group1", "Group2"]
+        return await groups(harness) == ["group1", "group2"]
 
     await eventually(two_groups)
-    assert await harness.value("Group2.Channels") == [4]
-    assert (await harness.data("Group2.On")).StatusCode.is_good()
-    await harness.call("Group2.SetGroupMode", mode("schedule"))
-    assert await harness.value("Group2.Mode") == "schedule"
+    assert await harness.value("group2.Channels") == ["channel4"]
+    assert (await harness.data("group2.On")).StatusCode.is_good()
+    await harness.call("group2.SetGroupMode", mode("schedule"))
+    assert await harness.value("group2.Mode") == "schedule"
 
 
 class Changes:
@@ -377,18 +415,18 @@ async def test_the_relay_goes_away(start: Any) -> None:
         return not await harness.connected()
 
     await eventually(offline)
-    voltage = await harness.data("Channel1.Voltage")
+    voltage = await harness.data("channel1.Voltage")
     assert voltage.StatusCode.value == ua.StatusCodes.BadCommunicationError
     assert voltage.Value.Value is None  # OPC UA: a value with a bad status code is null
-    on = await harness.data("Group1.On")
+    on = await harness.data("group1.On")
     assert on.StatusCode.value == ua.StatusCodes.BadCommunicationError
     with pytest.raises(uaerrors.BadCommunicationError):
-        await harness.call("Group1.SetGroupMode", mode("manual_override"))
+        await harness.call("group1.SetGroupMode", mode("manual_override"))
 
     harness.device.control({"drop": 0})  # back
     await eventually(harness.connected)
-    assert (await harness.data("Channel1.Voltage")).StatusCode.is_good()
-    assert (await harness.data("Group1.On")).StatusCode.is_good()
+    assert (await harness.data("channel1.Voltage")).StatusCode.is_good()
+    assert (await harness.data("group1.On")).StatusCode.is_good()
 
 
 async def test_a_relay_that_never_answered(start: Any, ion_sim: Any, caplog: pytest.LogCaptureFixture) -> None:
@@ -399,7 +437,7 @@ async def test_a_relay_that_never_answered(start: Any, ion_sim: Any, caplog: pyt
         return "Can't read the relay at 127.0.0.1" in caplog.text
 
     await eventually(failed)
-    voltage = await harness.data("Channel1.Voltage")
+    voltage = await harness.data("channel1.Voltage")
     assert voltage.StatusCode.value == ua.StatusCodes.BadWaitingForInitialData
     assert await groups(harness) == []
     assert await harness.value("Connected") is False
@@ -413,8 +451,8 @@ async def test_https_with_passcode_and_client_certificate(start: Any, ion_sim: A
         client_cert=str(certs / "client.pem"), client_key=str(certs / "client.key"),
     )
     assert await harness.value("SerialNumber") == "SIM00001"
-    await harness.call("Group2.SetGroupMode", mode("manual_override"))
-    await harness.call("Group2.SwitchGroup", ON)
+    await harness.call("group2.SetGroupMode", mode("manual_override"))
+    await harness.call("group2.SwitchGroup", ON)
     assert harness.device.state()["on"][3] is True
 
 
@@ -452,5 +490,5 @@ async def test_start_up_errors(tmp_path: Path) -> None:
 async def test_read_only(start: Any) -> None:
     harness = await start(server={"read_only": True})
     assert "SwitchAllGroups" not in await harness.children()
-    assert "SwitchGroup" not in await harness.children("Group1")
-    assert await harness.value("Group1.Mode") == "schedule"
+    assert "SwitchGroup" not in await harness.children("group1")
+    assert await harness.value("group1.Mode") == "schedule"

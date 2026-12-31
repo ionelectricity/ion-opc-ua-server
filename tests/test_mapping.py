@@ -10,6 +10,8 @@ import pytest
 from asyncua import ua
 from ion_lan import (
     AuthenticationError,
+    Channel,
+    ChannelError,
     CommandTimeoutError,
     DeviceBusyError,
     DeviceConnectionError,
@@ -17,6 +19,7 @@ from ion_lan import (
     DeviceEvent,
     DeviceEventKind,
     DeviceNotReadyError,
+    Group,
     GroupError,
     NoDataError,
     NotSupportedError,
@@ -38,6 +41,7 @@ from ion_opcua.server import (
     VOLT,
     WATT_HOUR,
     RelayServer,
+    channels_on,
     device_message,
     group_title,
     parse_mode,
@@ -72,7 +76,10 @@ def test_parse_mode(text: str, mode: RelayMode | None) -> None:
 
 
 def group(mode: RelayMode, cause: str | None = None) -> RelayGroup:
-    return RelayGroup(group=1, channels=(1, 2), on=True, pending=None, mode=mode, mode_cause=cause, mode_pending=None)
+    return RelayGroup(
+        group="group1", channels=("channel1", "channel2"), on=True, pending=None, mode=mode, mode_cause=cause,
+        mode_pending=None,
+    )
 
 
 @pytest.mark.parametrize(
@@ -93,17 +100,18 @@ def test_selected_mode(mode: RelayMode, shown: str) -> None:
 
 
 def test_group_title() -> None:
-    assert group_title(1, (1, 2, 3)) == "Group 1: channels 1, 2, 3"
-    assert group_title(4, (4,)) == "Group 4: channel 4"
+    channels = (Channel.CHANNEL1, Channel.CHANNEL2, Channel.CHANNEL3)
+    assert group_title(Group.GROUP1, channels) == "group1 (channel1, channel2, channel3)"
+    assert group_title(Group.GROUP4, (Channel.CHANNEL4,)) == "group4 (channel4)"
 
 
 @pytest.mark.parametrize(
     ("error", "status"),
     [
-        (RelayModeError("schedule", (1,)), ua.StatusCodes.BadInvalidState),
-        (RelayLockedError("locked", (2,)), ua.StatusCodes.BadInvalidState),
-        (GroupError("no group 3"), ua.StatusCodes.BadNotFound),
-        (CommandTimeoutError("late", (1,)), ua.StatusCodes.BadTimeout),
+        (RelayModeError("schedule", ("group1",)), ua.StatusCodes.BadInvalidState),
+        (RelayLockedError("locked", ("group2",)), ua.StatusCodes.BadInvalidState),
+        (GroupError("group3 has no channels"), ua.StatusCodes.BadNotFound),
+        (CommandTimeoutError("late", ("group1",)), ua.StatusCodes.BadTimeout),
         (DeviceBusyError("busy"), ua.StatusCodes.BadResourceUnavailable),
         (DeviceNotReadyError("starting"), ua.StatusCodes.BadResourceUnavailable),
         (DeviceConnectionError("gone"), ua.StatusCodes.BadCommunicationError),
@@ -112,6 +120,7 @@ def test_group_title() -> None:
         (NoDataError("nothing yet"), ua.StatusCodes.BadNoData),
         (NotSupportedError("later"), ua.StatusCodes.BadNotSupported),
         (ValueError("mode"), ua.StatusCodes.BadInvalidArgument),
+        (ChannelError("channel5"), ua.StatusCodes.BadInvalidArgument),
         (DeviceError("odd answer"), ua.StatusCodes.BadDeviceFailure),
         (RuntimeError("bug"), ua.StatusCodes.BadInternalError),
     ],
@@ -122,42 +131,54 @@ def test_status_for(error: Exception, status: int) -> None:
 
 def pq(kind: PowerQualityKind, raw: str, voltage: float, duration: float) -> PowerQualityEvent:
     return PowerQualityEvent(
-        index=3, time=WHEN, start=WHEN - timedelta(seconds=duration), channel=2, kind=kind, raw_type=raw,
+        index=3, time=WHEN, start=WHEN - timedelta(seconds=duration), channel="channel2", kind=kind, raw_type=raw,
         duration=duration, voltage=voltage, steady_state_change=1.5,
     )
 
 
 def test_power_quality_messages() -> None:
     assert power_quality_message(pq(PowerQualityKind.DIP, "DIP", 196.0, 0.12)) == (
-        "Voltage dip on channel 2: 196 V for 0.12 s"
+        "Voltage dip on channel2: 196 V for 0.12 s"
     )
     assert power_quality_message(pq(PowerQualityKind.SWELL, "SWELL", 262.5, 0.04)) == (
-        "Voltage swell on channel 2: 262.5 V for 0.04 s"
+        "Voltage swell on channel2: 262.5 V for 0.04 s"
     )
     assert power_quality_message(pq(PowerQualityKind.INTERRUPTION, "INTERRUPT", 0.0, 125.0)) == (
-        "Interruption on channel 2 for 125 s"
+        "Interruption on channel2 for 125 s"
     )
     assert power_quality_message(pq(PowerQualityKind.OTHER, "XYZ", 230.0, 1.5)) == (
-        "Voltage event XYZ on channel 2: 230 V for 1.5 s"
+        "Voltage event XYZ on channel2: 230 V for 1.5 s"
     )
 
 
-def changed(*changes: tuple[int, bool]) -> RelayChanged:
-    before = (True, True, False, False)
-    after = list(before)
+def changed(*changes: tuple[str, bool]) -> RelayChanged:
+    before = {"channel1": True, "channel2": True, "channel3": False, "channel4": False}
+    after = dict(before)
     for channel, on in changes:
-        after[channel - 1] = on
+        after[channel] = on
     return RelayChanged(
-        index=7, time=WHEN, before=before, after=tuple(after),
+        index=7, time=WHEN, before=before, after=after,
         changes=tuple(RelayChange(channel=c, on=on) for c, on in changes),
     )
 
 
 def test_relay_changed_messages() -> None:
-    assert relay_changed_message(changed((3, True))) == "Channel 3 switched on"
-    assert relay_changed_message(changed((1, False), (2, False))) == "Channels 1 and 2 switched off"
-    assert relay_changed_message(changed((3, True), (1, False))) == "Channel 3 switched on; channel 1 switched off"
+    assert relay_changed_message(changed(("channel3", True))) == "channel3 switched on"
+    assert relay_changed_message(changed(("channel1", False), ("channel2", False))) == (
+        "channel1 and channel2 switched off"
+    )
+    assert relay_changed_message(changed(("channel3", True), ("channel1", False))) == (
+        "channel3 switched on; channel1 switched off"
+    )
     assert relay_changed_message(changed()) == "The relay logged its relays' states; none switched"
+
+
+def test_the_channels_on_before_and_after_a_change() -> None:
+    event = changed(("channel3", True), ("channel1", False))
+    assert channels_on(event.before) == ["channel1", "channel2"]  # by id, not four booleans
+    assert channels_on(event.after) == ["channel2", "channel3"]
+    assert all(type(channel) is str for channel in channels_on(event.after))  # plain strings for OPC UA
+    assert channels_on(changed(("channel1", False), ("channel2", False)).after) == []
 
 
 def test_device_messages() -> None:
