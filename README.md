@@ -1,29 +1,29 @@
-# iON Smart Relay OPC UA server
+# iON Circuits OPC UA server
 
-An OPC UA server for one iON Smart Relay on your local network. SCADA systems, HMIs and historians read the relay's measurements, switch its relay groups, and receive its events, with history, over OPC UA.
+An OPC UA server for one iON Circuits (the iON 4-Circuit Smart Relay) on your local network. SCADA systems, HMIs and historians read the relay's measurements, switch its relay groups, and receive its events, with history, over OPC UA.
 
-The server talks to the relay through [ion-lan](#install), the iON library for the local network: plain HTTP or HTTPS, with the relay's passcode and with a client certificate when the relay asks for them. It needs no cloud account and no internet connection.
+The server talks to the relay through [ion-lan](https://github.com/ionelectricity/ion-lan-python), the iON library for the local network: plain HTTP or HTTPS, with the relay's passcode and with a client certificate when the relay asks for them. It needs no cloud account and no internet connection.
 
 - **Measurements** of the four channels, as OPC UA analog items with units and ranges.
 - **Relay groups** as objects with their state and mode, and methods to switch them, choose their mode and release a lock.
 - **Events**: relays switching, voltage events (interruptions, dips, swells) and power-ups, sent to subscribers and kept for HistoryRead. The relay keeps a log of its events, so the server also gets those that happened while it wasn't running.
 - **History** of the measurements and states in a local SQLite file.
 
-The repository will be renamed `ion-smart-relay-opc-ua-driver`.
-
 ## Install
 
 You need Python 3.10 or newer, on a computer that reaches the relay: a Raspberry Pi in the switchboard, an edge gateway, or the SCADA server itself.
 
-ion-lan isn't on PyPI yet. Until it is, install it from a copy of its repository, then this server from a copy of this one:
+ion-lan isn't on PyPI yet. Until it is, install it from a clone of [ion-lan-python](https://github.com/ionelectricity/ion-lan-python), then this server from a clone of this repository:
 
 ```
+git clone -b marathon/open-github-issues-ion-lan-strings-python https://github.com/ionelectricity/ion-lan-python.git
+git clone https://github.com/ionelectricity/ion-opc-ua-server.git
 python3 -m venv /opt/ion-opcua
-/opt/ion-opcua/bin/pip install path/to/ion-lan/python
-/opt/ion-opcua/bin/pip install path/to/this/repository
+/opt/ion-opcua/bin/pip install ./ion-lan-python
+/opt/ion-opcua/bin/pip install ./ion-opc-ua-server
 ```
 
-This installs the `ion-opcua` command, with [asyncua](https://github.com/FreeOpcUa/opcua-asyncio) and ion-lan.
+This installs the `ion-opcua` command, with [asyncua](https://github.com/FreeOpcUa/opcua-asyncio) and ion-lan. Version 0.2 needs ion-lan 0.3, which names channels and relay groups by id. It is on the branch of [ion-lan-python#2](https://github.com/ionelectricity/ion-lan-python/pull/2) until that is merged, and then on `main`: leave out `-b marathon/open-github-issues-ion-lan-strings-python`.
 
 ## Run
 
@@ -47,7 +47,7 @@ and a systemd unit, `/etc/systemd/system/ion-opcua.service`:
 
 ```ini
 [Unit]
-Description=iON Smart Relay OPC UA server
+Description=iON Circuits OPC UA server
 After=network-online.target
 Wants=network-online.target
 
@@ -97,8 +97,8 @@ endpoint = opc.tcp://0.0.0.0:4840/freeopcua/server/
 | Option | Default | |
 |---|---|---|
 | `endpoint` | `opc.tcp://0.0.0.0:4840/freeopcua/server/` | Where the server listens. `0.0.0.0` is every network interface; `127.0.0.1` only this computer. |
-| `name` | `iON Smart Relay` | The server's application name, and the relay object's display name. |
-| `history_file` | `smart_relay_history.db` | The SQLite file with the history. |
+| `name` | `iON Circuits` | The server's application name, and the relay object's display name. |
+| `history_file` | `circuits_history.db` | The SQLite file with the history. |
 | `history_days` | 30 | Days of history to keep; 0 keeps everything. |
 | `history_interval` | 60 | Seconds between stored measurements of a variable, so that a month of history stays small; 0 stores every change. On/off states and modes are stored at every change. |
 | `state_file` | `sync_state.json` | How far the copy of the relay's event logs has come. Delete it to copy every event the relay still keeps again. |
@@ -106,18 +106,20 @@ endpoint = opc.tcp://0.0.0.0:4840/freeopcua/server/
 
 ## Address space
 
-Everything is in the namespace `http://ionelectricity.com/UA/SmartRelay/`, with string node IDs that follow the browse path: `ns=2;s=SmartRelay.Channel1.Voltage`. The namespace index is 2 unless the server gains other namespaces; clients should look it up by its URI.
+Everything is in the namespace `http://ionelectricity.com/UA/Circuits/`, with string node IDs that follow the browse path: `ns=2;s=Circuits.channel1.Voltage`. The namespace index is 2 unless the server gains other namespaces; clients should look it up by its URI.
 
 ```
 Objects
-└── SmartRelay                        the relay (display name: the configured name)
+└── Circuits                          the relay (display name: the configured name)
     ├── SerialNumber, FirmwareVersion, ControllerVersion
     ├── Connected, Stale
     ├── ActivePower, EnergyImported, EnergyExported     the four channels together
     ├── SwitchAllGroups(On), SetAllGroupsMode(Mode)
-    ├── Channel1 … Channel4           measurements of each channel
-    └── Group1 … Group4               the relay groups that exist ("Group 1: channels 1, 2, 3")
+    ├── channel1 … channel4           measurements of each channel
+    └── group1 … group4               the relay groups that exist ("group1 (channel1, channel2, channel3)")
 ```
+
+Channels and relay groups are named, never numbered ([ion-lan#7](https://github.com/ionelectricity/ion-lan/issues/7)). Their ids, `channel1` to `channel4` and `group1` to `group4`, are the browse names of their objects, and every value and event field that names a channel or a group holds its id. A client can follow such a value to its object: `channel4.Group` reads `group2`, the browse name of that group's object. No value is a list of four with a channel in each place.
 
 ### The relay
 
@@ -133,20 +135,20 @@ Objects
 
 ### Channels
 
-`Channel1` to `Channel4`, as on the relay's label. Each has:
+`channel1` to `channel4`, in the order of the relay's label. Each has:
 
 | Variable | Type | |
 |---|---|---|
 | `Voltage` | Double, V | RMS. |
 | `Current` | Double, A | RMS. |
-| `ActivePower` | Double, W | Negative while the circuit exports, behind a solar inverter for example. |
+| `ActivePower` | Double, W | Negative while the channel exports, behind a solar inverter for example. |
 | `ApparentPower` | Double, VA | |
 | `PowerFactor` | Double | -1 to 1, negative while exporting. |
 | `Frequency` | Double, Hz | |
 | `EnergyImported`, `EnergyExported` | Double, Wh | The channel's counters. |
 | `VoltageTHD`, `CurrentTHD` | Double, % | Total harmonic distortion. |
 | `RelayOn` | Boolean | Whether the channel's relay is on (closed). |
-| `Group` | UInt32 | The relay group the channel is in. |
+| `Group` | String | The id of the relay group the channel is in: `group1` to `group4`. |
 
 The numbers are `AnalogUnitRangeType` variables with `EngineeringUnits` (UNECE codes) and, where a range makes sense, `EURange`; the counters are `AnalogUnitType`. Their source timestamp is when the relay measured, unless the relay's clock is clearly wrong (more than five minutes ahead, or more than a day behind): then it is this computer's time, and the log says so once.
 
@@ -156,7 +158,7 @@ The relay switches its channels in groups: each channel is in one group, the cha
 
 | Variable | Type | |
 |---|---|---|
-| `Channels` | UInt32[] | The channels in the group. |
+| `Channels` | String[] | The ids of the channels in the group, such as `["channel1", "channel2", "channel3"]`. |
 | `On` | Boolean | Whether the group's relays are on. |
 | `Mode` | String | What drives the group, of the three modes `SetGroupMode` chooses: `schedule`, `manual_override` or `managed`. Empty when the group is in none of them; `ReportedMode` then says why. |
 | `ReportedMode` | String | The mode the relay reports (below). |
@@ -183,8 +185,10 @@ The relay switches its channels in groups: each channel is in one group, the cha
 | `SwitchGroup` | each group | `On` (Boolean) | Switch the group on or off. The group must be in manual override. |
 | `SetGroupMode` | each group | `Mode` (String) | `schedule`, `manual_override` or `managed`. The case doesn't matter, and `ManualOverride` or `manual override` work too. A locked group takes no mode until it is released. |
 | `ReleaseGroup` | each group | none | Release a locked group by putting it in manual override; its relays stay as they are. Check why it locked first: a protection trips for a reason. A group that isn't locked stays as it is. |
-| `SwitchAllGroups` | `SmartRelay` | `On` (Boolean) | Every group; each must be in manual override. |
-| `SetAllGroupsMode` | `SmartRelay` | `Mode` (String) | Every group. None may be locked. |
+| `SwitchAllGroups` | `Circuits` | `On` (Boolean) | Every group; each must be in manual override. |
+| `SetAllGroupsMode` | `Circuits` | `Mode` (String) | Every group. None may be locked. |
+
+No method takes a channel or a group as an argument: each group's methods are on the group's object, such as `Circuits.group2.SwitchGroup`.
 
 A group on its schedule or under demand management ignores switch commands, so put it in manual override first: `SetGroupMode("manual_override")`, then `SwitchGroup(true)`. The relay needs 3 seconds between a mode change and a switch command, and the server waits for them. Only `ReleaseGroup` releases a locked group, so that a client taking control of every group can't clear a protection trip by the way.
 
@@ -210,21 +214,21 @@ The server log has the reason in full.
 
 ### Events
 
-The `SmartRelay` object emits the relay's events, and the `Server` object reports them too, for clients that subscribe there. Each event type is a subtype of `SmartRelayEventType` (a `BaseEventType` with `RecordIndex`, the record's number in the relay's event log).
+The `Circuits` object emits the relay's events, and the `Server` object reports them too, for clients that subscribe there. Each event type is a subtype of `CircuitsEventType` (a `BaseEventType` with `RecordIndex`, the record's number in the relay's event log).
 
 | Event type | Fields | |
 |---|---|---|
-| `PowerQualityEventType` | `Kind`: `interruption`, `dip`, `swell`, `rapid_voltage_change` or `other`. `Channel` (1 to 4). `StartTime`. `DurationMs`. `Voltage` (V): the residual voltage of a dip or an interruption, the peak of a swell, the largest change of a rapid voltage change. `SteadyStateChange` (V): the difference between the steady voltages before and after. | A voltage event on one channel. `SourceNode` is the channel's object. `Severity` 800 for an interruption, 700 for a dip or a swell, 500 otherwise. |
-| `RelayChangedEventType` | `Before`, `After` (Boolean[4], channel 1 first). | Relays switched, for whatever reason: a command, the schedule, demand management or a protection. `Severity` 300. |
+| `PowerQualityEventType` | `Kind`: `interruption`, `dip`, `swell`, `rapid_voltage_change` or `other`. `Channel`: the channel's id, `channel1` to `channel4`. `StartTime`. `DurationMs`. `Voltage` (V): the residual voltage of a dip or an interruption, the peak of a swell, the largest change of a rapid voltage change. `SteadyStateChange` (V): the difference between the steady voltages before and after. | A voltage event on one channel. `SourceNode` is the channel's object, and `SourceName` its id. `Severity` 800 for an interruption, 700 for a dip or a swell, 500 otherwise. |
+| `RelayChangedEventType` | `ChannelsOnBefore`, `ChannelsOnAfter` (String[]): the ids of the channels whose relays were on before and after, such as `["channel1", "channel2", "channel3"]` and `[]`. | Relays switched, for whatever reason: a command, the schedule, demand management or a protection. `Severity` 300. |
 | `DeviceEventType` | `Kind`: `power_up`, `clock_changed`, `clock_synchronized` or `other`. `ClockBefore`, `ClockAfter`: the relay's clock before and after, or a null DateTime when the relay didn't log it. | `Severity` 500 for a power-up, 300 otherwise. |
 
-`Time` is when the event happened on the relay (when it ended, for a voltage event), and `ReceiveTime` when the server got it. `Message` describes the event, such as "Voltage dip on channel 2: 196 V for 0.12 s" or "Channels 1, 2 and 3 switched off".
+`Time` is when the event happened on the relay (when it ended, for a voltage event), and `ReceiveTime` when the server got it. `Message` describes the event, such as "Voltage dip on channel2: 196 V for 0.12 s" or "channel1, channel2 and channel3 switched off".
 
 The relay logs every event, and the server copies its logs in order: it stores each event in the history, sends it to subscribers, and saves how far it has come in the state file. After a restart it carries on with the next event, including those that happened while it wasn't running. On its first start it copies every event the relay still keeps, up to 4096 system events and 1024 voltage events, and subscribers get those too: their `Time` says when they happened.
 
 ### History
 
-`HistoryRead` with raw values works on every variable listed above except the identity strings, the channels' `Group`, and the groups' `Channels` and `Switchable`. Event history is read from the `SmartRelay` object; asyncua applies an event filter's select clauses but not its where clause, so filter by `EventType` on the client.
+`HistoryRead` with raw values works on every variable listed above except the identity strings, the channels' `Group`, and the groups' `Channels` and `Switchable`. Event history is read from the `Circuits` object; asyncua applies an event filter's select clauses but not its where clause, so filter by `EventType` on the client.
 
 ### Status codes of the values
 
@@ -238,18 +242,44 @@ The relay logs every event, and the server copies its logs in order: it stores e
 
 The server offers OPC UA without encryption and accepts anonymous clients, so anyone who reaches its endpoint can read the relay and, through the methods, switch it. Run it on a network you trust, let a firewall decide who reaches port 4840, listen only on the interface the SCADA system uses, or set `read_only = yes`.
 
-## Changes OPC UA clients will notice
+## Changes in version 0.2
 
-This version replaces the driver's earlier one, which read the relay over its first local API. Clients set up for the earlier one need changing:
+Version 0.2 names channels and relay groups by id, never by number ([ion-lan#7](https://github.com/ionelectricity/ion-lan/issues/7)), as ion-lan 0.3 does, and the names that said SmartRelay now say Circuits, after the relay's new name, iON Circuits. There are no users yet, so nothing is migrated: clients set up for version 0.1 need the new names.
 
-- **Names.** The namespace URI is now `http://ionelectricity.com/UA/SmartRelay/`, and the server, the objects, the node IDs, the event types and the history file have new names (above). The earlier history file isn't read; to copy again the events that the relay still keeps into the new one, delete `sync_state.json` before the first start.
+| Version 0.1 | Version 0.2 |
+|---|---|
+| Namespace URI `http://ionelectricity.com/UA/SmartRelay/` | `http://ionelectricity.com/UA/Circuits/` |
+| Relay object `SmartRelay`; node IDs such as `ns=2;s=SmartRelay.Channel1.Voltage` | `Circuits`; `ns=2;s=Circuits.channel1.Voltage` |
+| Channel objects `Channel1` to `Channel4`, display names `Channel 1` to `Channel 4` | `channel1` to `channel4`, display names the same |
+| Group objects `Group1` to `Group4`, display names such as `Group 1: channels 1, 2, 3` | `group1` to `group4`, display names such as `group1 (channel1, channel2, channel3)` |
+| A channel's `Group`: UInt32, `1` to `4` | String, `group1` to `group4` |
+| A group's `Channels`: UInt32[], such as `[1, 2, 3]` | String[], such as `["channel1", "channel2", "channel3"]` |
+| Event types under `SmartRelayEventType` | Under `CircuitsEventType` |
+| `PowerQualityEventType`: `Channel` UInt32, `1` to `4`; `SourceName` such as `Channel2` | `Channel` String, `channel1` to `channel4`; `SourceName` such as `channel2` |
+| `RelayChangedEventType`: `Before` and `After`, Boolean[4], channel 1 first | `ChannelsOnBefore` and `ChannelsOnAfter`, String[]: the ids of the channels whose relays were on |
+| Event messages "Voltage dip on channel 2: 196 V for 0.12 s", "Channels 1, 2 and 3 switched off" | "Voltage dip on channel2: 196 V for 0.12 s", "channel1, channel2 and channel3 switched off" |
+| Log messages name `Group 2` and `group 2` | They name `group2`, as ion-lan does |
+| Default `name`: `iON Smart Relay` | `iON Circuits` |
+| Default `history_file`: `smart_relay_history.db` | `circuits_history.db` |
+| ion-lan 0.2, from the ion-lan repository | ion-lan 0.3 (`ion-lan>=0.3,<0.4`), from [ion-lan-python](https://github.com/ionelectricity/ion-lan-python) |
+
+The methods and their arguments, the browse names of the variables, the status codes and the configuration options stay as they were.
+
+- **History.** The history isn't carried over: the file's tables are named after the node IDs, which changed. With the default `history_file`, the server starts a new file, `circuits_history.db`; delete `smart_relay_history.db` when you no longer need it. A `history_file` set in the configuration keeps its old tables, unread.
+- **The state file carries on.** `sync_state.json` keeps its keys, so the server goes on with the next event, and the events that version 0.1 copied stay in the old history. To copy every event that the relay still keeps into the new history, delete `sync_state.json` before the first start; subscribers then get those events too.
+
+## Changes in version 0.1
+
+Version 0.1 replaced the driver's earlier version, which read the relay over its first local API. Clients set up for the earlier one need these changes, and then those of version 0.2:
+
+- **Names.** The namespace URI became `http://ionelectricity.com/UA/SmartRelay/`, and the server, the objects, the node IDs, the event types and the history file got new names, which version 0.2 changed again (above). The earlier history file isn't read; to copy again the events that the relay still keeps into the new one, delete `sync_state.json` before the first start.
 - **Types.** Measurements are Double instead of Float, and `AnalogUnitRangeType` or `AnalogUnitType` instead of `AnalogItemType`.
 - **Configuration.** An INI file given on the command line replaces the settings in the source code. HTTPS, the passcode and client certificates now work.
 - **Relay groups instead of lines.** The relay now switches its channels in groups, so the switch and mode methods belong to the group objects: `SwitchGroup`, `SetGroupMode` and `ReleaseGroup`, and `SwitchAllGroups` and `SetAllGroupsMode` on the relay. `SetRelayState(LineIndex, State)`, `SetManualMode(LineIndex, State)`, `SetAllRelaysState(State)` and each line's `ManualMode` are gone. Each channel's `RelayState` is now `RelayOn`.
 - **A switch that would do nothing is refused.** Switching a group on its schedule answers `BadInvalidState`. Before, the call reported success and the relay ignored it.
 - **Methods wait for the relay.** They return once the relay reports the change, so clients need a call timeout of at least 15 seconds.
 - **Locks.** A locked group takes no other mode until `ReleaseGroup`, not even manual override from `SetGroupMode` or `SetAllGroupsMode`.
-- **Events.** Channels are numbered 1 to 4, as everywhere else in the address space; the earlier events counted from 0. The power-quality `Value` is now `Voltage`, in volts: the earlier value was the voltage divided by 100, by mistake. Its `EventTypeString` is now `Kind`, with the names above. The system event's `EventTypeString`, `StateValue`, `OldValue` and `NewValue` are replaced by the readable fields of `RelayChangedEventType` and `DeviceEventType`. Events now also reach subscribers as they happen; before, they only went to the history.
+- **Events.** The earlier events counted channels from 0; version 0.1 counted them from 1, and version 0.2 names them by id. The power-quality `Value` is now `Voltage`, in volts: the earlier value was the voltage divided by 100, by mistake. Its `EventTypeString` is now `Kind`, with the names above. The system event's `EventTypeString`, `StateValue`, `OldValue` and `NewValue` are replaced by the readable fields of `RelayChangedEventType` and `DeviceEventType`. Events now also reach subscribers as they happen; before, they only went to the history.
 - **The state file carries on.** `sync_state.json` keeps its two keys, so the server goes on from where the earlier one stopped, and no event is copied twice.
 - **New values**: apparent power, power factor, energy counters and harmonic distortion per channel, the relay's totals and identity, and `Connected` and `Stale`. Values that the server can't read carry `BadCommunicationError` instead of keeping their last value with a good status. Source timestamps are this computer's time while the relay's clock is clearly wrong.
 - **History** keeps a measurement once a minute by default (`history_interval`), and on/off and mode changes as they happen.
@@ -257,12 +287,13 @@ This version replaces the driver's earlier one, which read the relay over its fi
 ## Development
 
 ```
+git clone -b marathon/open-github-issues-ion-lan-strings-python --recurse-submodules https://github.com/ionelectricity/ion-lan-python.git ../ion-lan-python
 python3 -m venv .venv
-.venv/bin/pip install -e path/to/ion-lan/python -e ".[test]"
+.venv/bin/pip install -e ../ion-lan-python -e ".[test]"
 .venv/bin/python -m pytest
 ```
 
-Most tests start ion-lan's relay simulator and the server on free local ports, and use an asyncua client. The simulator comes with ion-lan's repository, not with its package: the tests find it next to an ion-lan installed with `pip install -e` from a copy of its repository, or through `ION_LAN_SIMULATOR` (the path of its `simulator` folder). Without it, those tests are skipped. The HTTPS tests make throwaway certificates with the `cryptography` package.
+Once ion-lan-python#2 is merged, leave out `-b marathon/open-github-issues-ion-lan-strings-python`. Most tests start the relay simulator of [ion-lan-simulator](https://github.com/ionelectricity/ion-lan-simulator) and the server on free local ports, and use an asyncua client. ion-lan-python has the simulator as a git submodule, but not in its package: the tests find it in the submodule next to an ion-lan installed with `pip install -e`, or through `ION_LAN_SIMULATOR` (the simulator's folder or its `ion_sim.py`). Without it, those tests are skipped. The HTTPS tests make throwaway certificates with the `openssl` command, or with the `cryptography` package where that command is missing.
 
 ## Licence
 
