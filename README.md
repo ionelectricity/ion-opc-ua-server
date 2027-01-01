@@ -16,7 +16,7 @@ You need Python 3.10 or newer, on a computer that reaches the relay: a Raspberry
 ion-lan isn't on PyPI yet. Until it is, install it from a clone of [ion-lan-python](https://github.com/ionelectricity/ion-lan-python), then this server from a clone of this repository:
 
 ```
-git clone -b marathon/open-github-issues-ion-lan-strings-python https://github.com/ionelectricity/ion-lan-python.git
+git clone https://github.com/ionelectricity/ion-lan-python.git
 git clone https://github.com/ionelectricity/ion-opc-ua-server.git
 python3 -m venv /opt/ion-opcua
 /opt/ion-opcua/bin/pip install ./ion-lan-python
@@ -288,7 +288,7 @@ Version 0.1 replaced the driver's earlier version, which read the relay over its
 ## Development
 
 ```
-git clone -b marathon/open-github-issues-ion-lan-strings-python --recurse-submodules https://github.com/ionelectricity/ion-lan-python.git ../ion-lan-python
+git clone --recurse-submodules https://github.com/ionelectricity/ion-lan-python.git ../ion-lan-python
 python3 -m venv .venv
 .venv/bin/pip install -e ../ion-lan-python -e ".[test]"
 .venv/bin/python -m pytest
