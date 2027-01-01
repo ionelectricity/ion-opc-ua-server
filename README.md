@@ -267,6 +267,7 @@ The methods and their arguments, the browse names of the variables, the status c
 
 - **History.** The history isn't carried over: the file's tables are named after the node IDs, which changed. With the default `history_file`, the server starts a new file, `circuits_history.db`; delete `smart_relay_history.db` when you no longer need it. A `history_file` set in the configuration keeps its old tables, unread.
 - **The state file carries on.** `sync_state.json` keeps its keys, so the server goes on with the next event, and the events that version 0.1 copied stay in the old history. To copy every event that the relay still keeps into the new history, delete `sync_state.json` before the first start; subscribers then get those events too.
+- **Regrouping.** A group that a regrouping adds has its values as soon as clients can browse it. In version 0.1, a client could find it a moment earlier, while the server prepared the group's history, and read `BadWaitingForInitialData` from its variables.
 
 ## Changes in version 0.1
 
