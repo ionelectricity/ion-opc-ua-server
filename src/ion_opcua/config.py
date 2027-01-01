@@ -44,8 +44,8 @@ class RelayConfig:
 @dataclass(frozen=True)
 class ServerConfig:
     endpoint: str = DEFAULT_ENDPOINT
-    name: str = "iON Smart Relay"
-    history_file: str = "smart_relay_history.db"
+    name: str = "iON Circuits"
+    history_file: str = "circuits_history.db"
     history_days: float = 30.0  # 0 keeps everything
     history_interval: float = 60.0  # seconds between stored measurements of a variable; 0 stores every change
     state_file: str = "sync_state.json"

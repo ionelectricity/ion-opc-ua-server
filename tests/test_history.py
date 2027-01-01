@@ -14,7 +14,7 @@ from asyncua import Server, ua
 from ion_opcua.history import History
 
 NS = 2
-VOLTAGE = ua.NodeId("SmartRelay.Channel1.Voltage", NS)
+VOLTAGE = ua.NodeId("Circuits.channel1.Voltage", NS)
 
 
 def run(coroutine):  # type: ignore[no-untyped-def]
@@ -56,7 +56,7 @@ def test_a_node_without_history_reads_empty(tmp_path: Path) -> None:
     async def main() -> None:
         history = await open_history(tmp_path / "history.db")
         assert await history.read_node_history(VOLTAGE, None, None, 0) == ([], None)
-        assert await history.read_event_history(ua.NodeId("SmartRelay", NS), None, None, 0, ua.EventFilter()) == (
+        assert await history.read_event_history(ua.NodeId("Circuits", NS), None, None, 0, ua.EventFilter()) == (
             [],
             None,
         )
@@ -84,7 +84,7 @@ def test_measurements_are_thinned_out(tmp_path: Path) -> None:
     async def main() -> None:
         history = History(str(tmp_path / "history.db"), timedelta(days=30), interval=0.3)
         await history.init()
-        relay_on = ua.NodeId("SmartRelay.Channel1.RelayOn", NS)
+        relay_on = ua.NodeId("Circuits.channel1.RelayOn", NS)
         await history.new_historized_node(VOLTAGE, None)
         await history.new_historized_node(relay_on, None)
         now = datetime.now(timezone.utc)
@@ -122,7 +122,7 @@ def test_measurements_are_thinned_out(tmp_path: Path) -> None:
 
 def test_an_event_that_cannot_be_stored_raises(tmp_path: Path) -> None:
     async def main() -> None:
-        server, device, event_type, generator = await event_server([("Channel", ua.VariantType.UInt32)])
+        server, device, event_type, generator = await event_server([("Channel", ua.VariantType.String)])
         history = await open_history(tmp_path / "history.db")
         with pytest.raises(aiosqlite.Error):  # the table wasn't made, so the driver mustn't count it as copied
             await history.save_event(generator.event)
@@ -131,7 +131,7 @@ def test_an_event_that_cannot_be_stored_raises(tmp_path: Path) -> None:
         generator.event.ReceiveTime = datetime.now(timezone.utc)
         await history.save_event(generator.event)
         history._pruned.clear()
-        await history._prune("2_SmartRelay", "_Timestamp")  # filed under when it was received: not deleted
+        await history._prune("2_Circuits", "_Timestamp")  # filed under when it was received: not deleted
         events, _ = await history.read_event_history(device, None, None, 0, select("Time"))
         assert [e.Time.year for e in events] == [1970]
         await history.stop()
@@ -157,7 +157,7 @@ async def event_server(fields: list[tuple[str, ua.VariantType]]) -> tuple[Server
     server = Server()
     await server.init()
     ns = await server.register_namespace("urn:test")
-    device = await server.nodes.objects.add_object(ua.NodeId("SmartRelay", ns), ua.QualifiedName("SmartRelay", ns))
+    device = await server.nodes.objects.add_object(ua.NodeId("Circuits", ns), ua.QualifiedName("Circuits", ns))
     event_type = await server.create_custom_event_type(ns, "TestEventType", ua.ObjectIds.BaseEventType, fields)
     generator = await server.get_event_generator(event_type, device)
     return server, device.nodeid, event_type, generator
@@ -177,14 +177,15 @@ def select(*names: str) -> ua.EventFilter:
 def test_events_are_stored_and_read_back(tmp_path: Path) -> None:
     async def main() -> None:
         server, device, event_type, generator = await event_server(
-            [("Channel", ua.VariantType.UInt32), ("Value", ua.VariantType.Float)]
+            [("Channel", ua.VariantType.String), ("Value", ua.VariantType.Float)]
         )
         history = await open_history(tmp_path / "history.db")
         await history.new_event_source(device, [event_type])
-        when = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)  # no microseconds
-        generator.event.Channel = 2
+        # No microseconds, and within the 30 days the history keeps: a fixed date would be pruned at once later.
+        when = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+        generator.event.Channel = "channel2"
         generator.event.Value = 196.5
-        generator.event.Message = ua.LocalizedText("Voltage dip on channel 2")
+        generator.event.Message = ua.LocalizedText("Voltage dip on channel2")
         generator.event.Time = when
         await history.save_event(generator.event)
         fields = select("Time", "Message", "Channel", "Value")
@@ -192,26 +193,26 @@ def test_events_are_stored_and_read_back(tmp_path: Path) -> None:
         events, _ = await history.read_event_history(device, when - hour, when + hour, 0, fields)
         assert len(events) == 1
         stored = events[0]
-        assert stored.Channel == 2
+        assert stored.Channel == "channel2"
         assert stored.Value == pytest.approx(196.5)
-        assert stored.Message.Text == "Voltage dip on channel 2"
+        assert stored.Message.Text == "Voltage dip on channel2"
         assert stored.Time.replace(tzinfo=timezone.utc) == when
         await history.stop()
 
         # A later version of the server adds a field: the table gains a column, and old rows keep theirs.
         server2, device2, event_type2, generator2 = await event_server(
-            [("Channel", ua.VariantType.UInt32), ("Value", ua.VariantType.Float), ("Kind", ua.VariantType.String)]
+            [("Channel", ua.VariantType.String), ("Value", ua.VariantType.Float), ("Kind", ua.VariantType.String)]
         )
         again = await open_history(tmp_path / "history.db")
         await again.new_event_source(device2, [event_type2])
-        generator2.event.Channel = 3
+        generator2.event.Channel = "channel3"
         generator2.event.Value = 262.0
         generator2.event.Kind = "swell"
         generator2.event.Time = when + timedelta(minutes=1)
         await again.save_event(generator2.event)
         fields = select("Channel", "Kind")
         events, _ = await again.read_event_history(device2, when - timedelta(hours=1), None, 0, fields)
-        assert [(e.Channel, e.Kind) for e in events] == [(2, None), (3, "swell")]
+        assert [(e.Channel, e.Kind) for e in events] == [("channel2", None), ("channel3", "swell")]
         await again.stop()
 
     run(main())
